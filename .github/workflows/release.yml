@@ -1,0 +1,145 @@
+# Releases the TypeScript, Python and Go clients under one version. Run it by
+# hand from main: Actions > Release > Run workflow.
+#
+# There is no release PR. Approving the `release` environment on the first job
+# is the go-ahead. That job:
+#
+# 1. Sets the version in typescript/ and python/ and writes CHANGELOG.md, with
+#    .github/scripts/version.sh. With no version given, git-cliff picks it from
+#    the commits (cliff.toml, [bump]).
+# 2. Commits it to main as "chore(release): vX.Y.Z", tags it vX.Y.Z and
+#    go/vX.Y.Z (the tag Go modules in go/ need), and pushes all three with
+#    RELEASE_DEPLOY_KEY, the one key main's rules let through.
+#
+# The rest runs from that tag:
+#
+# 3. Creates the GitHub release, with notes from git-cliff.
+# 4. Waits for a second approval of the `release` environment, then publishes
+#    @botd/client to npm and botd to PyPI with trusted publishing: both trust
+#    this workflow, release.yml, in the `release` environment. No token.
+#
+# The `release` environment and RELEASE_DEPLOY_KEY come from odonckers/infra.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version, such as 0.2.0. Leave empty to let git-cliff pick it.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Commit and tag the version
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.commit.outputs.tag }}
+      version: ${{ steps.commit.outputs.version }}
+    steps:
+      - name: Only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run releases from main."
+          exit 1
+      # Pushes over SSH with the release key, which may push to main.
+      - uses: actions/checkout@v7
+        with:
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pip install uv==0.14.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+      - id: commit
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          version="$(.github/scripts/version.sh ${VERSION:+"$VERSION"})"
+          tag="v$version"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(release): $tag"
+          git tag -a "$tag" -m "$version"
+          git tag -a "go/$tag" -m "$version"
+          git push --atomic origin HEAD:main "$tag" "go/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: GitHub release
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0
+      - name: Notes
+        uses: orhun/git-cliff-action@v4
+        with:
+          args: --latest --strip header
+        env:
+          OUTPUT: notes.md
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          body_path: notes.md
+
+  npm:
+    name: Publish to npm
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm run build
+      - run: npm publish --access public --provenance
+
+  pypi:
+    name: Publish to PyPI
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - run: pip install uv==0.14.0
+      - run: uv build
+        working-directory: python
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist

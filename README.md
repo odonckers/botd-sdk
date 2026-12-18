@@ -28,6 +28,10 @@ Nothing is published to a registry yet.
 - `testing/claude/`: a stand-in Claude Code that replays recorded turns, so each package's tests run real turns through a real botd.
 - `typescript/`, `python/`, `go/`: one folder per language.
 
+## Releases
+
+One version covers every package. The Release workflow (`.github/workflows/release.yml`), run by hand from main and approved by the maintainer, commits the version and `CHANGELOG.md`, tags `vX.Y.Z` and `go/vX.Y.Z`, and publishes `@botd/client` to npm and `botd` to PyPI with trusted publishing.
+
 ## License
 
 [MIT](./LICENSE).
