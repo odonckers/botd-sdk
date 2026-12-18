@@ -722,7 +722,7 @@ type MemoryCall struct {
 	Text   string        `json:"text,omitempty"`
 	ID     MemoryId      `json:"id,omitempty"`
 	Change *MemoryChange `json:"change,omitempty"`
-	Files  []MemoryFile  `json:"files,omitempty"`
+	Files  *[]MemoryFile `json:"files,omitempty"`
 }
 
 // The fields an edit changes. A field left out stays as it is.
@@ -966,9 +966,9 @@ type Request struct {
 
 // A client's answer to a request.
 type RequestAnswer struct {
-	Kind    string                    `json:"kind"`
-	Option  string                    `json:"option,omitempty"`
-	Answers map[string]QuestionAnswer `json:"answers,omitempty"`
+	Kind    string                     `json:"kind"`
+	Option  string                     `json:"option,omitempty"`
+	Answers *map[string]QuestionAnswer `json:"answers,omitempty"`
 }
 
 // What a request asks for. Its `method` names it.

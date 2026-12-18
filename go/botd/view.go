@@ -102,7 +102,11 @@ func (v *View[T]) Reached(ctx context.Context, sequence *protocol.Sequence) (T, 
 		if sequence == nil {
 			return true
 		}
-		return s.Sequence != nil && *s.Sequence >= *sequence
+		var at protocol.Sequence
+		if s.Sequence != nil {
+			at = *s.Sequence
+		}
+		return at >= *sequence
 	})
 }
 

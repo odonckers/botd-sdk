@@ -51,7 +51,8 @@ func main() {
 	source, err := os.ReadFile(filepath.Join(*dir, "SOURCE"))
 	must(err)
 
-	g := &gen{named: map[string]string{}}
+	g := &gen{named: map[string]string{}, sent: map[string]bool{"ClientFrame": true}}
+	reach(defs["ClientFrame"], g.sent)
 	names := make([]string, 0, len(defs))
 	for n := range defs {
 		names = append(names, n)
@@ -92,6 +93,31 @@ func main() {
 
 type gen struct {
 	named map[string]string // Go name -> declaration
+	// sent: the definitions a client frame can hold, and sending: whether
+	// the one being declared is one of them.
+	sent    map[string]bool
+	sending bool
+}
+
+// reach adds every definition s refers to, directly or not, to seen.
+func reach(s any, seen map[string]bool) {
+	switch v := s.(type) {
+	case map[string]any:
+		if ref, ok := v["$ref"].(string); ok {
+			name := strings.TrimPrefix(ref, "#/$defs/")
+			if !seen[name] {
+				seen[name] = true
+				reach(defs[name], seen)
+			}
+		}
+		for _, x := range v {
+			reach(x, seen)
+		}
+	case []any:
+		for _, x := range v {
+			reach(x, seen)
+		}
+	}
 }
 
 type field struct {
@@ -100,6 +126,9 @@ type field struct {
 	required bool
 	doc      string
 	conflict bool
+	// partly: some variant of a union requires the field, but not every
+	// one. An empty list or map there must still be sent.
+	partly bool
 }
 
 // define declares the named type for a schema definition.
@@ -109,6 +138,9 @@ func (g *gen) define(name string, s schema) {
 		return
 	}
 	g.named[goName] = "" // a placeholder against recursion
+	outer := g.sending
+	g.sending = g.sent[name]
+	defer func() { g.sending = outer }()
 	doc := comment(str(s["description"]), goName)
 	switch {
 	case isStringish(s):
@@ -178,7 +210,7 @@ func (g *gen) structDecl(name string, s schema) string {
 		}
 		if !f.required {
 			tag += ",omitempty"
-			if needsPointer(typ) {
+			if needsPointer(typ) || (g.sending && f.partly && (strings.HasPrefix(typ, "[]") || strings.HasPrefix(typ, "map["))) {
 				typ = "*" + typ
 			}
 		}
@@ -203,6 +235,7 @@ func (g *gen) fields(s schema, hint string) []field {
 					out[i].conflict = true
 				}
 				out[i].required = out[i].required && f.required
+				out[i].partly = out[i].partly || f.partly
 				return
 			}
 		}
@@ -263,6 +296,7 @@ func (g *gen) fields(s schema, hint string) []field {
 		}
 		for _, f := range all {
 			f.required = counts[f.json] == len(variants)
+			f.partly = counts[f.json] > 0 && !f.required
 			add(f)
 		}
 	}

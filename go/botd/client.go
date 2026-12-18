@@ -473,6 +473,12 @@ func sameSequence(a, b *protocol.Sequence) bool {
 // sendSubscribe subscribes under a new wire id, resuming from the view's
 // cursor where its kind allows.
 func (c *Client) sendSubscribe(s *sub) {
+	if c.live == nil {
+		// The connection dropped on the way here; the next one resubscribes.
+		s.wire = 0
+		s.setSync(Stale, "")
+		return
+	}
 	wire := c.nextWire
 	c.nextWire++
 	s.wire = wire
@@ -537,8 +543,13 @@ func (c *Client) receive(frame protocol.ServerFrame) {
 		delete(c.pending, *frame.ID)
 		var body protocol.ResponseBody
 		if err := json.Unmarshal(frame.Body, &body); err != nil {
+			why := "botd sent an answer this package cannot read: " + err.Error()
 			if p.reply != nil {
-				p.reply <- reply{err: errorf("malformed", "botd sent an answer this package cannot read: %v", err)}
+				p.reply <- reply{err: errorf("malformed", "%s", why)}
+			}
+			if current(p) {
+				p.sub.wire = 0
+				p.sub.setSync(Failed, why)
 			}
 			return
 		}

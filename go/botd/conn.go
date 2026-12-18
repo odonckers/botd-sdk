@@ -84,10 +84,9 @@ func (c *Client) hello(ctx context.Context, l *link) (*conn, error) {
 	reader := bufio.NewReader(l)
 	got := make(chan first, 1)
 	go func() {
-		if _, err := l.Write(frame); err != nil {
-			got <- first{err: errorf("closed", "%s: %v", l.describe, err)}
-			return
-		}
+		// A peer that refused or stopped may already have said why, so a
+		// failed write still reads what it sent.
+		_, _ = l.Write(frame)
 		raw, err := readFrame(reader)
 		if err != nil {
 			if _, ok := err.(*Error); !ok {
@@ -366,6 +365,10 @@ func (c *Client) call(ctx context.Context, body protocol.RequestBody) (protocol.
 		c.mu.Unlock()
 		return protocol.ResponseBody{}, errorf("not_connected", "Not connected to botd, so nothing was sent.")
 	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return protocol.ResponseBody{}, err
+	}
 	id := c.nextCall
 	data, err := encodeFrame(protocol.ClientFrame{Type: "request", ID: &id, Body: &body})
 	if err != nil {
@@ -384,6 +387,7 @@ func (c *Client) call(ctx context.Context, body protocol.RequestBody) (protocol.
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return protocol.ResponseBody{}, ctx.Err()
+		// Sent, so botd may have run it.
+		return protocol.ResponseBody{}, errorf("outcome_unknown", "Stopped waiting for botd's answer: %v", ctx.Err())
 	}
 }

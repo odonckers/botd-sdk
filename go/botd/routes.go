@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -276,6 +277,9 @@ func dialBridge(command []string) (*link, error) {
 	}
 	stderr := &tail{}
 	cmd.Stderr = stderr
+	// A descendant that keeps standard error open must not hold up
+	// noticing that the bridge stopped.
+	cmd.WaitDelay = 500 * time.Millisecond
 	if err := cmd.Start(); err != nil {
 		return nil, errorf("unreachable", "Cannot run `%s`: %v", describe, err)
 	}
