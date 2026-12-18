@@ -122,6 +122,17 @@ export class View<T> {
   }
 
   #emit(): void {
-    for (const listener of [...this.#listeners]) listener(this);
+    for (const listener of [...this.#listeners]) guard(() => listener(this));
+  }
+}
+
+/** Runs a caller's listener so that a throw surfaces as an uncaught error without leaving the client half-updated. */
+export function guard(listener: () => void): void {
+  try {
+    listener();
+  } catch (error) {
+    queueMicrotask(() => {
+      throw error;
+    });
   }
 }

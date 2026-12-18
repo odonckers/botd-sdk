@@ -272,3 +272,68 @@ test("a server that refuses the hello is not retried on another route", async ()
   );
   server.close();
 });
+
+test("an autostart command that cannot run is unreachable, not a crash", async () => {
+  const f = await fake();
+  await assert.rejects(
+    connect({ routes: [{ kind: "socket", path: `${f.dir}/none.sock` }], autostart: [`${f.dir}/no-such-botd`] }),
+    (e: unknown) => e instanceof BotdError && e.code === "unreachable" && /Cannot run/.test(e.message),
+  );
+});
+
+test("a command answered unavailable is sent again after a pause, not in a tight loop", async () => {
+  const f = await fake();
+  let sent = 0;
+  f.onFrame = (conn, frame) => {
+    if (frame.type !== "request") return;
+    sent++;
+    if (sent < 4) return conn.send({ type: "error", id: frame.id, code: "unavailable", message: "Not yet." });
+    conn.send({ type: "response", id: frame.id, body: { kind: "capture_stored", capture: "c", bot: "b" } });
+  };
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  const answer = await client.command({ method: "capture", text: "x" });
+  assert.equal(answer.capture, "c");
+  assert.equal(sent, 4);
+  client.close();
+});
+
+test("a server that never answers a command gives up after retryFor", async () => {
+  const f = await fake();
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  await assert.rejects(
+    client.command({ method: "capture", text: "x" }, { retryFor: 200 }),
+    (e: unknown) => e instanceof BotdError && e.code === "outcome_unknown" && Boolean(e.commandId),
+  );
+  client.close();
+});
+
+test("an answer to a subscribe the view has since replaced does not mark it live", async () => {
+  const f = await fake();
+  const stream = { id: "t", version: 0 };
+  let subs = 0;
+  f.highWater = 9;
+  f.onFrame = (conn, frame) => {
+    if (frame.type !== "request" || frame.body.method !== "subscribe") return;
+    subs++;
+    const subscription = frame.body.subscription;
+    if (frame.body.after != null) {
+      // As botd does when it cannot replay: a resync, then an answer that says resumed.
+      conn.send({ type: "resync", subscription, reason: "behind" });
+      conn.send({ type: "response", id: frame.id, body: { kind: "subscribed", resumed: true } });
+      return;
+    }
+    conn.send({ type: "response", id: frame.id, body: { kind: "subscribed", resumed: false } });
+    const sequence = subs === 1 ? 5 : 9;
+    setTimeout(
+      () => conn.send({ type: "snapshot", subscription, sequence, body: { kind: "thread", stream } }),
+      subs === 1 ? 0 : 200,
+    );
+  };
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  const view = client.thread("t");
+  await view.reached(5);
+  f.conns[0]!.socket.destroy();
+  await view.until((_, v) => v.sync === "live" && f.conns.length === 2);
+  assert.equal(view.sequence, 9, "live only once the new snapshot arrived");
+  client.close();
+});

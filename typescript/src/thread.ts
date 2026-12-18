@@ -26,8 +26,8 @@ export function threadFromSnapshot(stream: ThreadStream): ThreadState {
 
 /**
  * Folds one recorded event in. Returns `undefined` when the event does not
- * follow the state, or is one this package leaves to a fresh snapshot (an
- * inbox or decision event): the caller then subscribes again.
+ * follow the state, or is an inbox or decision event, which this package
+ * leaves to a fresh snapshot: the caller then subscribes again.
  */
 export function applyThreadRecord(state: ThreadState, record: ThreadRecord): ThreadState | undefined {
   const { stream } = state;
@@ -157,9 +157,15 @@ function foldThread(thread: Thread, event: ThreadEvent): Thread | undefined {
           ? { ...x, state: { phase: "settled", outcome: x.state.outcome, checkpoint: event.checkpoint } }
           : x,
       );
-    default:
-      // Inbox and decision events, and kinds added after this package.
+    case "inbox_queued":
+    case "inbox_dropped":
+    case "decision_raised":
+    case "decision_answered":
+    case "decision_withdrawn":
       return undefined;
+    default:
+      // A kind added after this package takes its version and changes nothing, as the protocol says.
+      return thread;
   }
 }
 

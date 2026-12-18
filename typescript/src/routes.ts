@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { parse } from "smol-toml";
 import { BotdError } from "./wire.ts";
@@ -34,14 +34,20 @@ type Env = Record<string, string | undefined>;
  * where `XDG_STATE_HOME` is `~/.local/state` by default on every platform.
  */
 export function defaultSocketPath(env: Env = process.env, home = homedir()): string {
-  if (env.XDG_RUNTIME_DIR) return join(env.XDG_RUNTIME_DIR, "botd", "server.sock");
-  const state = env.XDG_STATE_HOME || join(home, ".local", "state");
+  const runtime = xdg(env.XDG_RUNTIME_DIR);
+  if (runtime) return join(runtime, "botd", "server.sock");
+  const state = xdg(env.XDG_STATE_HOME) ?? join(home, ".local", "state");
   return join(state, "botd", "run", "server.sock");
 }
 
 /** Where botd's `config.toml` is: `$XDG_CONFIG_HOME/botd/`, where `XDG_CONFIG_HOME` is `~/.config` by default. */
 export function defaultConfigPath(env: Env = process.env, home = homedir()): string {
-  return join(env.XDG_CONFIG_HOME || join(home, ".config"), "botd", "config.toml");
+  return join(xdg(env.XDG_CONFIG_HOME) ?? join(home, ".config"), "botd", "config.toml");
+}
+
+/** An XDG directory variable, which counts only when it is an absolute path, as botd reads it. */
+function xdg(value: string | undefined): string | undefined {
+  return value && isAbsolute(value) ? value : undefined;
 }
 
 /**
@@ -141,6 +147,9 @@ function dialBridge(command: string[]): Promise<Link> {
   const describe = command.join(" ");
   return new Promise((resolve, reject) => {
     const child = spawn(program!, args, { stdio: ["pipe", "pipe", "pipe"] });
+    // Writes to a bridge that has exited fail; the exit handler says why.
+    child.stdin.on("error", () => {});
+    child.stdout.on("error", () => {});
     let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => (stderr = (stderr + chunk).slice(-2000)));

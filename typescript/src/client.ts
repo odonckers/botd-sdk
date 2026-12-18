@@ -15,7 +15,7 @@ import type {
   SnapshotBody,
   Target,
 } from "./types.ts";
-import { View } from "./view.ts";
+import { View, guard } from "./view.ts";
 import { BotdError, FrameReader, PROTOCOL, encodeFrame } from "./wire.ts";
 
 /** What each request method is answered with. A method added to the protocol fails to compile here until it is listed. */
@@ -115,7 +115,7 @@ type Sub = { view: View<unknown>; mirror: Mirror<unknown>; wire: number | undefi
 
 type Pending =
   | { kind: "request"; resolve: (body: ResponseBody) => void; reject: (error: BotdError) => void }
-  | { kind: "subscribe"; sub: Sub }
+  | { kind: "subscribe"; sub: Sub; wire: number }
   | { kind: "ignore" };
 
 /** One open link that has said hello. */
@@ -125,7 +125,9 @@ type Live = {
   since: number;
   lastSent: number;
   lastHeard: number;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | undefined;
+  /** Frames that came in the same chunk as the hello, read once attached. */
+  early: ServerFrame[];
 };
 
 /**
@@ -140,6 +142,7 @@ export class Client {
   #live: Live | undefined;
   #status: Status = { state: "connecting" };
   #logId: string | undefined;
+  #lastHello: ServerHello | undefined;
   #nextCall = 1;
   #nextWire = 1;
   #failures = 0;
@@ -169,7 +172,7 @@ export class Client {
 
   /** The server's hello on the current connection, or the last one. */
   get hello(): ServerHello | undefined {
-    return this.#status.state === "connected" ? this.#status.hello : undefined;
+    return this.#lastHello;
   }
 
   /** Calls `listener` on every change of status. Returns a function that stops it. */
@@ -218,22 +221,23 @@ export class Client {
     const id = options.id ?? commandId();
     const until = Date.now() + (options.retryFor ?? RETRY_FOR_MS);
     const request = { ...body, command_id: id } as unknown as Request;
-    for (;;) {
+    const unknown = () =>
+      new BotdError("outcome_unknown", `botd did not answer command ${id}. Send it again under the same id.`, id);
+    // Another log has no record of the id, so a retry there could run the command twice.
+    const log = this.#logId;
+    for (let attempt = 0; ; attempt++) {
       try {
-        return (await this.request(request)) as Answer<C["method"]>;
+        if (this.#logId !== log) throw unknown();
+        return (await deadline(this.request(request), until - Date.now(), unknown)) as Answer<C["method"]>;
       } catch (error) {
         const retry =
           error instanceof BotdError && ["outcome_unknown", "not_connected", "unavailable"].includes(error.code);
-        if (!retry) throw error;
+        if (!retry || (error as BotdError).commandId === id) throw error;
         const left = until - Date.now();
-        if (left <= 0 || this.#closed) {
-          throw new BotdError(
-            "outcome_unknown",
-            `botd did not answer command ${id}. Send it again under the same id.`,
-            id,
-          );
-        }
-        await this.#connected(Math.min(left, 1000));
+        if (left <= 0 || this.#closed) throw unknown();
+        const base = Math.min(100 * 2 ** Math.min(attempt, 5), MAX_BACKOFF_MS);
+        await sleep(Math.min(left, base / 2 + Math.random() * (base / 2)));
+        await this.#connected(until - Date.now());
       }
     }
   }
@@ -277,7 +281,7 @@ export class Client {
     sub.view._set({ sync: "syncing" });
     const after = sub.mirror.resumes && sub.view.value !== undefined ? sub.view.sequence : undefined;
     const id = this.#nextCall++;
-    this.#pending.set(id, { kind: "subscribe", sub });
+    this.#pending.set(id, { kind: "subscribe", sub, wire });
     this.#send({
       type: "request",
       id,
@@ -327,10 +331,14 @@ export class Client {
     } catch (error) {
       const autostart = this.#options.autostart;
       if (route.kind !== "socket" || !autostart?.length) throw error;
-      spawn(autostart[0]!, autostart.slice(1), { cwd: "/", stdio: "ignore", detached: true }).unref();
+      let failed: Error | undefined;
+      const child = spawn(autostart[0]!, autostart.slice(1), { cwd: "/", stdio: "ignore", detached: true });
+      child.once("error", (e) => (failed = e));
+      child.unref();
       const until = Date.now() + STARTUP_MS;
       for (;;) {
-        await new Promise((r) => setTimeout(r, 50));
+        await sleep(50);
+        if (failed) throw new BotdError("unreachable", `Cannot run \`${autostart.join(" ")}\`: ${failed.message}`);
         try {
           return await dial(route);
         } catch (again) {
@@ -375,13 +383,12 @@ export class Client {
         if (first.type !== "hello")
           return fail(new BotdError("malformed", `botd answered the hello with ${first.type}.`));
         const now = Date.now();
-        const live: Live = { link, hello: first, since: now, lastSent: now, lastHeard: now, timer: undefined! };
+        const early = frames as ServerFrame[];
+        const live: Live = { link, hello: first, since: now, lastSent: now, lastHeard: now, timer: undefined, early };
         link.input.on("data", (more: Buffer) => this.#read(live, reader, more));
         link.input.on("error", (error: Error) => this.#lost(live, error.message));
         link.input.on("close", () => this.#lost(live, "botd closed the connection."));
         resolve(live);
-        // Frames after the hello in the same chunk.
-        if (frames.length) queueMicrotask(() => frames.forEach((f) => this.#receive(f as ServerFrame)));
       });
       const hello: ClientFrame = { type: "hello", protocol: PROTOCOL, client: this.#options.name ?? "botd-client-ts" };
       link.output.write(encodeFrame(hello));
@@ -398,6 +405,7 @@ export class Client {
       if (otherLog || ahead) sub.view._set({ value: undefined, sequence: undefined });
     }
     this.#logId = hello.log_id;
+    this.#lastHello = hello;
     const beat = Math.max(hello.heartbeat_ms, 1);
     live.timer = setInterval(
       () => {
@@ -410,6 +418,7 @@ export class Client {
     live.timer.unref();
     this.#setStatus({ state: "connected", hello, route: live.link.describe });
     for (const sub of this.#subs) this.#sendSubscribe(sub);
+    for (const frame of live.early.splice(0)) this.#receive(frame);
   }
 
   #read(live: Live, reader: FrameReader, chunk: Buffer): void {
@@ -424,8 +433,8 @@ export class Client {
     for (const frame of frames) this.#receive(frame as ServerFrame);
   }
 
-  #lost(live: Live, reason: string): void {
-    if (this.#live !== live) return;
+  #lost(live: Live | undefined, reason: string): void {
+    if (!live || this.#live !== live) return;
     this.#drop(reason);
     if (this.#closed) return;
     // Only a connection that held counts as a success, so a server that
@@ -468,6 +477,7 @@ export class Client {
         if (this.#closed) return live.link.close();
         this.#attach(live);
       } catch (error) {
+        if (this.#closed) return;
         this.#setStatus({ state: "disconnected", reason: (error as Error).message });
         this.#schedule();
       }
@@ -490,7 +500,7 @@ export class Client {
 
   #setStatus(status: Status): void {
     this.#status = status;
-    for (const listener of [...this.#statusListeners]) listener(status);
+    for (const listener of [...this.#statusListeners]) guard(() => listener(status));
   }
 
   #send(frame: ClientFrame): void {
@@ -519,17 +529,17 @@ export class Client {
         this.#pending.delete(frame.id);
         if (pending?.kind === "request") pending.resolve(frame.body);
         // A resumed subscription gets no snapshot: it is live as it stands.
-        if (pending?.kind === "subscribe" && frame.body.kind === "subscribed" && frame.body.resumed) {
+        if (current(pending) && frame.body.kind === "subscribed" && frame.body.resumed) {
           pending.sub.view._set({ sync: "live" });
         }
         return;
       }
       case "error": {
-        if (frame.id == null) return this.#lost(this.#live!, frame.message);
+        if (frame.id == null) return this.#lost(this.#live, frame.message);
         const pending = this.#pending.get(frame.id);
         this.#pending.delete(frame.id);
         if (pending?.kind === "request") pending.reject(new BotdError(frame.code, frame.message));
-        if (pending?.kind === "subscribe") {
+        if (current(pending)) {
           pending.sub.wire = undefined;
           pending.sub.view._set({ sync: "failed", error: frame.message });
         }
@@ -577,4 +587,20 @@ export class Client {
         return;
     }
   }
+}
+
+/** A subscribe answered on the wire id its view still uses: a view resubscribed since ignores the old answer. */
+function current(pending: Pending | undefined): pending is Extract<Pending, { kind: "subscribe" }> {
+  return pending?.kind === "subscribe" && pending.sub.wire === pending.wire;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, Math.max(ms, 0)));
+}
+
+/** Rejects with `timedOut()` after `ms`. */
+function deadline<T>(promise: Promise<T>, ms: number, timedOut: () => Error): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(timedOut()), Math.max(ms, 0))));
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
