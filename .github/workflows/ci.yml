@@ -90,3 +90,30 @@ jobs:
         env:
           BOTD_BIN: ${{ runner.temp }}/botd/botd
           BOT_BIN: ${{ runner.temp }}/botd/bot
+
+  go:
+    needs: botd
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: botd
+          path: ${{ runner.temp }}/botd
+      - run: chmod +x "$RUNNER_TEMP"/botd/*
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - run: go mod verify
+      - run: go run ./internal/protocolgen -schema ../protocol -out protocol/types.go -check
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test -race ./...
+        env:
+          BOTD_BIN: ${{ runner.temp }}/botd/botd
+          BOT_BIN: ${{ runner.temp }}/botd/bot
