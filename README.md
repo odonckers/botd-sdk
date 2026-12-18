@@ -4,12 +4,12 @@ Packages for building on [botd](https://github.com/odonckers/botd)'s open protoc
 
 botd is a daemon that runs bots and sessions on top of coding agents. Anyone can write a front end for it from the [wire protocol](https://github.com/odonckers/botd/tree/main/docs/specs/wire) alone. These packages do the parts every front end repeats: framing, the hello, command ids, heartbeats, reconnecting, and folding a snapshot and its events into a view that stays right.
 
-| Language   | Client                                     | Status       |
-| ---------- | ------------------------------------------ | ------------ |
-| TypeScript | [`@botd/client`](./typescript)             | Ready to try |
-| Python     | `botd`                                     | Next         |
-| Go         | `github.com/odonckers/botd-sdk/go/client` | After Python |
-| Rust       | `botd-client`, in botd itself              | Used by `bot` |
+| Language   | Client                                    | Status        |
+| ---------- | ----------------------------------------- | ------------- |
+| TypeScript | [`@botd/client`](./typescript)            | Ready to try  |
+| Python     | [`botd`](./python)                        | Ready to try  |
+| Go         | `github.com/odonckers/botd-sdk/go/client` | Next          |
+| Rust       | `botd-client`, in botd itself             | Used by `bot` |
 
 Nothing is published to a registry yet.
 

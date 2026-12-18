@@ -1,0 +1,72 @@
+# botd
+
+A Python client for [botd](https://github.com/odonckers/botd)'s wire protocol. Connect to botd on this machine or another, keep live views of its sessions, bots and tasks, and send commands. Python 3.11 or newer, with nothing else to install.
+
+```python
+import asyncio
+import botd
+
+
+async def main():
+    async with await botd.connect() as client:  # the default host in botd's config.toml
+        async for view in client.shell():
+            for thread in (view.value or {}).get("threads", []):
+                print(thread["status"], thread["title"])
+
+
+asyncio.run(main())
+```
+
+[`examples/`](./examples) has a session watcher and a script that starts a session and prints the reply as it streams.
+
+The client is built on `asyncio`. Frames are plain dicts, typed as `TypedDict`s in `botd.types` for your editor.
+
+## Connecting
+
+`botd.connect()` reads `[hosts]` from botd's `config.toml` (`$XDG_CONFIG_HOME/botd/config.toml`) and tries the host's routes in order. With no arguments it uses the host marked `default`, else `local`, which is this machine's socket.
+
+```python
+await botd.connect(host="nas")  # [hosts.nas] in config.toml
+await botd.connect(routes=[{"kind": "bridge", "command": ["ssh", "nas", "bot", "bridge"]}])
+await botd.connect(routes=[{"kind": "socket", "path": "/run/user/1000/botd/server.sock"}])
+```
+
+A `bridge` route runs a command and uses its standard input and output as the connection, so botd on another machine is reachable over SSH or Tailscale SSH. `tcp` routes are skipped until botd listens on TCP.
+
+The client starts nothing you did not ask for. To start botd when a socket route finds none, pass the command: `botd.connect(autostart=["botd"])`.
+
+Once connected, the client stays connected: it answers heartbeats, reconnects with capped, jittered backoff, and resubscribes every open view. `client.status` and `client.on_status()` say where it stands.
+
+## Views
+
+`client.shell()` follows projects, sessions, bots, tasks and the decision queue. `client.thread(id)` follows one thread: its latest turns, every event after, and the text still streaming, as a `ThreadState`.
+
+A `View` has a `value`, a `sync` state (`syncing`, `live`, `stale` or `failed`) and the `sequence` it has folded. A stale view keeps its last value. Read it with `async for view in client.shell()`, `view.on_change(fn)`, or `await view.until(lambda value: ...)`. `await view.reached(outcome["through"])` waits until a command's effect is in the view. `view.close()` ends the subscription.
+
+A view folds each event into the snapshot it started from. When an event does not follow the last one, the server asks for a resync, or an inbox or decision event arrives, the view takes a fresh snapshot.
+
+## Requests and commands
+
+```python
+info = await client.request({"method": "describe_server"})
+outcome = await client.command(
+    {
+        "method": "thread_command",
+        "thread": thread,
+        "command": {
+            "type": "send_message",
+            "turn": botd.command_id(),
+            "item": botd.command_id(),
+            "message": {"text": "Run the tests."},
+        },
+    }
+)
+```
+
+`request` sends any request and returns its answer. `command` does the same for a request that carries a command id: it mints a version 7 id, and when the connection drops before the answer it sends the command again under the same id, so botd runs it once. After 30 seconds it raises a `BotdError` whose `code` is `outcome_unknown` and whose `command_id` is the id to send it again under: `client.command(body, id=...)`.
+
+Every failure is a `BotdError` with a `code`: the protocol's error codes, and `unreachable`, `not_connected`, `outcome_unknown` and `closed` from the client.
+
+## Types
+
+`botd.types` is generated from botd's JSON Schema at the commit in [`../protocol/SOURCE`](../protocol/SOURCE). `python scripts/protocol.py` regenerates it.
