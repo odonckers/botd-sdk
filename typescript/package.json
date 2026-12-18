@@ -1,0 +1,52 @@
+{
+  "name": "@botd/client",
+  "version": "0.1.0",
+  "description": "A client for botd's wire protocol: connect to a local or remote botd, keep live views of its sessions and tasks, and send commands.",
+  "license": "MIT",
+  "author": "Owen Donckers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/odonckers/botd-sdk.git",
+    "directory": "typescript"
+  },
+  "homepage": "https://github.com/odonckers/botd-sdk/tree/main/typescript#readme",
+  "keywords": [
+    "botd",
+    "agents",
+    "client",
+    "protocol"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "engines": {
+    "node": ">=22.6"
+  },
+  "dependencies": {
+    "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "json-schema-to-typescript": "16.0.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types --disable-warning=ExperimentalWarning test/*.test.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "protocol": "node scripts/protocol.mjs",
+    "prepack": "npm run build"
+  }
+}

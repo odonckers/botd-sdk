@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""A stand-in for the Claude Code CLI that replays botd's recorded stream-json
+scripts, so tests run real turns through a real botd for nothing.
+
+It answers `--version` and `auth status` itself. Otherwise it plays the
+handshake once, then one turn per user message: the script whose name the
+message starts with (`approval: ...` plays approval.script), else turn.script.
+The scripts are copied from botd's crates/botd-harness-claude/tests/fixtures/.
+Steps: `expect <kind>` reads a line from stdin, `emit <json>` writes one, with
+$REQ and $UUID taken from the last line read.
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+if sys.argv[1:2] == ["--version"]:
+    print("2.1.348 (Claude Code)")
+    sys.exit(0)
+if sys.argv[1:2] == ["auth"]:
+    print('{"loggedIn":true,"authMethod":"claude.ai"}')
+    sys.exit(0)
+
+
+def load(name):
+    with open(os.path.join(HERE, name + ".script")) as f:
+        steps = [line.rstrip("\n").split(" ", 1) for line in f]
+    steps = [(s[0], s[1] if len(s) > 1 else "") for s in steps if s[0] not in ("", "#")]
+    first_user = next(i for i, (op, arg) in enumerate(steps) if op == "expect" and arg == "user")
+    return steps[:first_user], steps[first_user + 1 :]
+
+
+ids = {"$REQ": "", "$UUID": ""}
+
+
+def read(expected):
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    value = json.loads(line)
+    kind = value.get("type")
+    if kind == "control_request":
+        kind = value["request"]["subtype"]
+    elif kind == "control_response":
+        kind = "response"
+    if expected and kind != expected:
+        print(f"stand-in expected {expected}, got {line}", file=sys.stderr)
+        sys.exit(3)
+    ids["$REQ"] = value.get("request_id", ids["$REQ"])
+    ids["$UUID"] = value.get("uuid", ids["$UUID"])
+    return value
+
+
+def play(steps):
+    for op, arg in steps:
+        if op == "expect":
+            read(arg)
+        elif op == "emit":
+            for key, value in ids.items():
+                arg = arg.replace(key, value)
+            sys.stdout.write(arg + "\n")
+            sys.stdout.flush()
+        elif op == "exit":
+            sys.exit(int(arg))
+
+
+handshake, _ = load("turn")
+play(handshake)
+while True:
+    message = read("user")
+    content = message.get("message", {}).get("content", "")
+    text = content if isinstance(content, str) else " ".join(c.get("text", "") for c in content if isinstance(c, dict))
+    name = text.split(":", 1)[0].strip() if ":" in text else "turn"
+    _, turn = load(name if os.path.exists(os.path.join(HERE, name + ".script")) else "turn")
+    play(turn)

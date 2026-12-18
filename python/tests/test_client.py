@@ -1,0 +1,296 @@
+"""The client against a stand-in server: what it does when the link drops, goes silent, or
+comes back to another log."""
+
+import asyncio
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+import botd
+from botd import BotdError
+
+EMPTY = {"projects": [], "threads": [], "decisions": [], "bots": [], "tasks": [], "agent_decisions": []}
+BRIDGE = str(Path(__file__).parent / "fixtures" / "bridge.py")
+
+
+def project(id: str, title: str) -> dict:
+    return {"id": id, "title": title, "root": f"/p/{title}", "created_at": 0}
+
+
+def socket(fake) -> list[dict]:
+    return [{"kind": "socket", "path": fake.path}]
+
+
+def serve_shell(fake, shell, sequence) -> None:
+    """Answers subscribes with a snapshot of `shell()` at `sequence()`."""
+
+    def on_frame(conn, frame):
+        if frame["type"] != "request":
+            return
+        body = frame["body"]
+        if body["method"] == "subscribe":
+            conn.send({"type": "response", "id": frame["id"], "body": {"kind": "subscribed", "resumed": False}})
+            snapshot = {"kind": "shell", **shell()}
+            conn.send(
+                {"type": "snapshot", "subscription": body["subscription"], "sequence": sequence(), "body": snapshot}
+            )
+        elif body["method"] == "unsubscribe":
+            conn.send({"type": "response", "id": frame["id"], "body": {"kind": "unsubscribed"}})
+
+    fake.on_frame = on_frame
+
+
+async def wait_connected(client) -> None:
+    while client.status.state != "connected":
+        await asyncio.sleep(0.01)
+
+
+async def test_a_command_whose_answer_was_lost_is_sent_again_under_the_same_id(fake):
+    ids = []
+
+    def on_frame(conn, frame):
+        if frame["type"] != "request" or frame["body"]["method"] != "thread_command":
+            return
+        ids.append(frame["body"]["command_id"])
+        if len(ids) == 1:
+            return conn.drop()
+        body = {"kind": "outcome", "result": "accepted", "events": 1, "through": 7}
+        conn.send({"type": "response", "id": frame["id"], "body": body})
+
+    fake.on_frame = on_frame
+    client = await botd.connect(routes=socket(fake))
+    command = {"type": "set_archived", "archived": True}
+    outcome = await client.command({"method": "thread_command", "thread": "t", "command": command})
+    assert outcome["result"] == "accepted"
+    assert len(ids) == 2 and ids[0] == ids[1]
+    assert re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-7", ids[0])
+    client.close()
+
+
+async def test_a_command_that_cannot_be_delivered_in_time_reports_its_id(fake):
+    fake.on_frame = lambda conn, frame: conn.drop()
+    client = await botd.connect(routes=socket(fake))
+    cid = "0193a000-0000-7000-8000-000000000001"
+    with pytest.raises(BotdError) as error:
+        await client.command({"method": "capture", "text": "x"}, id=cid, retry_for=0.3)
+    assert error.value.code == "outcome_unknown" and error.value.command_id == cid
+    client.close()
+
+
+async def test_a_command_answered_unavailable_waits_before_it_is_sent_again(fake):
+    sent = []
+
+    def on_frame(conn, frame):
+        if frame["type"] != "request":
+            return
+        sent.append(frame)
+        if len(sent) < 4:
+            return conn.send({"type": "error", "id": frame["id"], "code": "unavailable", "message": "Not yet."})
+        conn.send(
+            {"type": "response", "id": frame["id"], "body": {"kind": "capture_stored", "capture": "c", "bot": "b"}}
+        )
+
+    fake.on_frame = on_frame
+    client = await botd.connect(routes=socket(fake))
+    answer = await client.command({"method": "capture", "text": "x"})
+    assert answer["capture"] == "c"
+    assert len(sent) == 4
+    client.close()
+
+
+async def test_a_server_that_never_answers_a_command_gives_up_after_retry_for(fake):
+    client = await botd.connect(routes=socket(fake))
+    with pytest.raises(BotdError) as error:
+        await client.command({"method": "capture", "text": "x"}, retry_for=0.2)
+    assert error.value.code == "outcome_unknown" and error.value.command_id
+    client.close()
+
+
+async def test_a_refusal_is_an_error_with_the_protocols_code(fake):
+    fake.on_frame = lambda conn, frame: conn.send(
+        {"type": "error", "id": frame["id"], "code": "forbidden", "message": "No."}
+    )
+    client = await botd.connect(routes=socket(fake))
+    with pytest.raises(BotdError) as error:
+        await client.request({"method": "describe_server"})
+    assert error.value.code == "forbidden"
+    client.close()
+
+
+async def test_a_view_goes_stale_when_the_link_drops_then_live_again(fake):
+    state = {"shell": {**EMPTY, "projects": [project("01", "one")]}, "seq": 3}
+    serve_shell(fake, lambda: state["shell"], lambda: state["seq"])
+    client = await botd.connect(routes=socket(fake))
+    view = client.shell()
+    await view.until(lambda s: len(s["projects"]) == 1)
+    assert view.sync == "live"
+    syncs = []
+    view.on_change(lambda v: syncs.append(v.sync))
+    state["shell"] = {**EMPTY, "projects": [project("01", "one"), project("02", "two")]}
+    state["seq"] = 5
+    fake.conns[0].drop()
+    await view.until(lambda s: len(s["projects"]) == 2, live=True)
+    assert "stale" in syncs
+    assert view.sequence == 5
+    client.close()
+
+
+async def test_an_event_that_skips_one_takes_the_view_again_from_a_snapshot(fake):
+    snapshots = []
+
+    def on_frame(conn, frame):
+        if frame["type"] != "request" or frame["body"]["method"] != "subscribe":
+            return
+        snapshots.append(frame)
+        sub = frame["body"]["subscription"]
+        conn.send({"type": "response", "id": frame["id"], "body": {"kind": "subscribed", "resumed": False}})
+        conn.send({"type": "snapshot", "subscription": sub, "sequence": 10, "body": {"kind": "shell", **EMPTY}})
+        if len(snapshots) == 1:
+            event = {"kind": "shell", "changes": []}
+            conn.send({"type": "event", "subscription": sub, "sequence": 12, "previous": 11, "body": event})
+
+    fake.on_frame = on_frame
+    client = await botd.connect(routes=socket(fake))
+    view = client.shell()
+    await view.until(lambda _: len(snapshots) == 2)
+    assert view.sequence == 10
+    client.close()
+
+
+async def test_events_fold_into_the_view_in_order(fake):
+    def on_frame(conn, frame):
+        if frame["type"] != "request" or frame["body"]["method"] != "subscribe":
+            return
+        sub = frame["body"]["subscription"]
+        conn.send({"type": "response", "id": frame["id"], "body": {"kind": "subscribed", "resumed": False}})
+        conn.send({"type": "snapshot", "subscription": sub, "sequence": None, "body": {"kind": "shell", **EMPTY}})
+        changes = [
+            [{"kind": "project_upserted", "project": project("02", "b")}],
+            [{"kind": "project_upserted", "project": project("01", "a")}],
+            [{"kind": "something_new"}],
+        ]
+        for seq, change in enumerate(changes, start=1):
+            event = {
+                "type": "event",
+                "subscription": sub,
+                "sequence": seq,
+                "body": {"kind": "shell", "changes": change},
+            }
+            if seq > 1:
+                event["previous"] = seq - 1
+            conn.send(event)
+
+    fake.on_frame = on_frame
+    client = await botd.connect(routes=socket(fake))
+    shell = await client.shell().reached(3)
+    assert [p["title"] for p in shell["projects"]] == ["a", "b"]
+    client.close()
+
+
+async def test_a_server_that_goes_silent_is_left_and_the_client_reconnects(fake):
+    fake.heartbeat_ms = 50
+    client = await botd.connect(routes=socket(fake))
+    fake.silent = True
+    fake.conns[0].writer.transport.pause_reading()
+    await fake.connections(2)
+    await wait_connected(client)
+    client.close()
+
+
+async def test_a_view_of_another_log_is_dropped(fake):
+    serve_shell(fake, lambda: {**EMPTY, "projects": [project("01", "old")]}, lambda: 4)
+    client = await botd.connect(routes=socket(fake))
+    view = client.shell()
+    await view.until(lambda s: len(s["projects"]) == 1)
+    values = []
+    view.on_change(lambda v: values.append(v.value))
+    fake.log_id = "0190a000-0000-7000-8000-000000000099"
+    serve_shell(fake, lambda: EMPTY, lambda: None)
+    fake.conns[0].drop()
+    await view.until(lambda s: len(s["projects"]) == 0, live=True)
+    assert None in values
+    client.close()
+
+
+async def test_an_answer_to_a_replaced_subscribe_does_not_mark_the_view_live(fake):
+    stream = {"id": "t", "version": 0}
+    subs = []
+    fake.high_water = 9
+
+    def on_frame(conn, frame):
+        if frame["type"] != "request" or frame["body"]["method"] != "subscribe":
+            return
+        subs.append(frame)
+        sub = frame["body"]["subscription"]
+        if frame["body"].get("after") is not None:
+            # As botd does when it cannot replay: a resync, then an answer that says resumed.
+            conn.send({"type": "resync", "subscription": sub, "reason": "behind"})
+            conn.send({"type": "response", "id": frame["id"], "body": {"kind": "subscribed", "resumed": True}})
+            return
+        conn.send({"type": "response", "id": frame["id"], "body": {"kind": "subscribed", "resumed": False}})
+        sequence = 5 if len(subs) == 1 else 9
+        snapshot = {
+            "type": "snapshot",
+            "subscription": sub,
+            "sequence": sequence,
+            "body": {"kind": "thread", "stream": stream},
+        }
+        asyncio.get_running_loop().call_later(0 if len(subs) == 1 else 0.2, conn.send, snapshot)
+
+    fake.on_frame = on_frame
+    client = await botd.connect(routes=socket(fake))
+    view = client.thread("t")
+    await view.reached(5)
+    fake.conns[0].drop()
+    await view.until(lambda _: len(fake.conns) == 2, live=True)
+    assert view.sequence == 9
+    client.close()
+
+
+async def test_a_bridge_route_uses_a_commands_standard_input_and_output(fake):
+    client = await botd.connect(routes=[{"kind": "bridge", "command": [sys.executable, BRIDGE, fake.path]}])
+    assert client.hello["server"] == "fake"
+    assert "bridge.py" in client.status.route
+    client.close()
+
+
+async def test_a_bridge_that_fails_says_why():
+    with pytest.raises(BotdError) as error:
+        await botd.connect(routes=[{"kind": "bridge", "command": ["sh", "-c", "echo no route to host >&2; exit 255"]}])
+    assert error.value.code == "unreachable" and "no route to host" in error.value.message
+
+
+async def test_routes_are_tried_in_order_and_nothing_answering_is_unreachable(fake):
+    missing = {"kind": "socket", "path": f"{fake.dir}/nothing.sock"}
+    client = await botd.connect(routes=[missing, {"kind": "tcp", "address": "example:7443"}, *socket(fake)])
+    assert client.hello["server"] == "fake"
+    client.close()
+    with pytest.raises(BotdError) as error:
+        await botd.connect(routes=[missing])
+    assert error.value.code == "unreachable"
+
+
+async def test_a_server_that_refuses_the_hello_is_not_retried_on_another_route(fake):
+    path = f"{fake.dir}/refuse.sock"
+
+    async def refuse(reader, writer):
+        data = b'{"type":"error","code":"version_mismatch","message":"Update botd."}'
+        writer.write(len(data).to_bytes(4, "big") + data)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_unix_server(refuse, path)
+    with pytest.raises(BotdError) as error:
+        await botd.connect(routes=[{"kind": "socket", "path": path}, *socket(fake)])
+    assert error.value.code == "version_mismatch"
+    server.close()
+
+
+async def test_an_autostart_command_that_cannot_run_is_unreachable(fake):
+    with pytest.raises(BotdError) as error:
+        await botd.connect(
+            routes=[{"kind": "socket", "path": f"{fake.dir}/none.sock"}], autostart=[f"{fake.dir}/no-botd"]
+        )
+    assert error.value.code == "unreachable" and "Cannot run" in error.value.message

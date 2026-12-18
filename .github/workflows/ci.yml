@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # botd and bot, built once from the commit whose schema protocol/ holds,
+  # for every package's tests against a real server.
+  botd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: odonckers/botd
+          path: botd
+          fetch-depth: 0
+      - run: git -C botd checkout "$(cat protocol/SOURCE)"
+      - run: rustup toolchain install
+        working-directory: botd
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: botd
+      - run: cargo build --release --locked -p botd --bins
+        working-directory: botd
+      - uses: actions/upload-artifact@v7
+        with:
+          name: botd
+          path: |
+            botd/target/release/botd
+            botd/target/release/bot
+          retention-days: 3
+
+  typescript:
+    needs: botd
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: botd
+          path: ${{ runner.temp }}/botd
+      - run: chmod +x "$RUNNER_TEMP"/botd/*
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: typescript/package-lock.json
+      - run: npm ci
+      - run: npm run protocol -- --check
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+        env:
+          BOTD_BIN: ${{ runner.temp }}/botd/botd
+          BOT_BIN: ${{ runner.temp }}/botd/bot
+
+  python:
+    needs: botd
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: botd
+          path: ${{ runner.temp }}/botd
+      - run: chmod +x "$RUNNER_TEMP"/botd/*
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install uv==0.14.0
+      - run: uv sync --locked
+      - run: uv run python scripts/protocol.py --check
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv build
+      - run: uv run pytest
+        env:
+          BOTD_BIN: ${{ runner.temp }}/botd/botd
+          BOT_BIN: ${{ runner.temp }}/botd/bot
+
+  go:
+    needs: botd
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: botd
+          path: ${{ runner.temp }}/botd
+      - run: chmod +x "$RUNNER_TEMP"/botd/*
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - run: go mod verify
+      - run: go run ./internal/protocolgen -schema ../protocol -out protocol/types.go -check
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test -race ./...
+        env:
+          BOTD_BIN: ${{ runner.temp }}/botd/botd
+          BOT_BIN: ${{ runner.temp }}/botd/bot
