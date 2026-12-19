@@ -117,3 +117,33 @@ jobs:
         env:
           BOTD_BIN: ${{ runner.temp }}/botd/botd
           BOT_BIN: ${{ runner.temp }}/botd/bot
+
+  # Bitloop's bindings: the Rust crate, and that its Swift bindings generate.
+  bitloop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bitloop
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bitloop
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --features bindgen -- -D warnings
+      - run: cargo test --locked
+      - run: scripts/swift-bindings.sh
+
+  # The Swift package: the XCFramework, then a chat against a local server.
+  bitloop-swift:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+        working-directory: bitloop
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bitloop
+      - run: bitloop/scripts/build-xcframework.sh
+      - run: swift test
