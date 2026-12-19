@@ -1,0 +1,44 @@
+[package]
+name = "bitloop-ffi"
+description = "Bitloop, botd's agent loop, for Swift and other languages through UniFFI"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/odonckers/botd-sdk"
+publish = false
+
+[lib]
+name = "bitloop_ffi"
+crate-type = ["lib", "staticlib"]
+
+# Generates the Swift bindings from the built library:
+# `cargo run --features bindgen --bin uniffi-bindgen-swift -- ...`.
+[[bin]]
+name = "uniffi-bindgen-swift"
+path = "src/bin/uniffi-bindgen-swift.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+async-trait = "0.1.89"
+# The loop itself, at the botd commit these bindings follow.
+bitloop = { git = "https://github.com/odonckers/botd", rev = "6f652967ae224a9191e1119cb4b89849acaf069c" }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+serde_json = "1.0.157"
+thiserror = "2.0.18"
+tokio = { version = "1.54.1", features = ["sync"] }
+tokio-util = { version = "0.7.20", default-features = false }
+uniffi = { version = "0.33.0", features = ["tokio"] }
+uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "debuginfo"
