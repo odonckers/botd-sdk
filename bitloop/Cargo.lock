@@ -157,8 +157,8 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "bitloop"
-version = "0.1.0"
-source = "git+https://github.com/odonckers/botd?rev=6f652967ae224a9191e1119cb4b89849acaf069c#6f652967ae224a9191e1119cb4b89849acaf069c"
+version = "0.2.0"
+source = "git+https://github.com/odonckers/botd?rev=75eb1adce96f786df8a1e51709f75e86e2654ab4#75eb1adce96f786df8a1e51709f75e86e2654ab4"
 dependencies = [
  "futures-util",
  "reqwest",
