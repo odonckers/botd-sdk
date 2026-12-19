@@ -95,6 +95,20 @@
       ]
     },
     {
+      "description": "Something waits on the person, or another event they asked to hear\nabout happened. Ephemeral: never stored or sequenced.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "notification"
+        }
+      },
+      "$ref": "#/$defs/NotificationFrame",
+      "required": [
+        "type"
+      ]
+    },
+    {
       "description": "Sent when the server has sent nothing else for the hello's\n`heartbeat_ms`. A client that hears nothing for three heartbeat\nintervals reconnects.",
       "type": "object",
       "properties": {
@@ -426,6 +440,67 @@
         "file_read",
         "tool",
         "other"
+      ]
+    },
+    "Ask": {
+      "description": "What waits on the person. It carries what a person needs to read the\nask and what a front end needs to find it, and never a way to answer.",
+      "oneOf": [
+        {
+          "description": "A decision an agent raised, or an attention item.",
+          "type": "object",
+          "properties": {
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "id": {
+              "$ref": "#/$defs/DecisionId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "decision"
+            },
+            "question": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "question",
+            "choices"
+          ]
+        },
+        {
+          "description": "A harness approval or question.",
+          "type": "object",
+          "properties": {
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "id": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "request"
+            },
+            "question": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "question",
+            "choices"
+          ]
+        }
       ]
     },
     "Attachment": {
@@ -990,10 +1065,79 @@
         "delta"
       ]
     },
+    "DeviceInfo": {
+      "description": "One paired device, as `list_devices` reports it.",
+      "type": "object",
+      "properties": {
+        "connections": {
+          "description": "How many of its connections are open now.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "device": {
+          "description": "The device's name, which origins and `revoke_device` use.",
+          "$ref": "#/$defs/DeviceName"
+        },
+        "label": {
+          "description": "What the person called it.",
+          "type": "string"
+        },
+        "last_seen": {
+          "description": "When it last connected, absent until it first does after pairing.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "member": {
+          "description": "The person the device belongs to.",
+          "$ref": "#/$defs/Address"
+        },
+        "paired_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "role": {
+          "$ref": "#/$defs/DeviceRole"
+        }
+      },
+      "required": [
+        "device",
+        "label",
+        "member",
+        "role",
+        "paired_at",
+        "connections"
+      ]
+    },
     "DeviceName": {
       "description": "Where a front end runs, as an origin names it.",
       "type": "string",
       "pattern": "^[a-z0-9-]{1,64}$"
+    },
+    "DeviceRole": {
+      "description": "The role a paired device has.",
+      "oneOf": [
+        {
+          "description": "Everything.",
+          "type": "string",
+          "const": "operator"
+        },
+        {
+          "description": "Read and subscribe.",
+          "type": "string",
+          "const": "observer"
+        }
+      ]
+    },
+    "DeviceToken": {
+      "description": "A device's token: `bdt_` and 64 lowercase hexadecimal digits. Its\n`Debug` form hides it, so it never reaches a log.",
+      "type": "string",
+      "pattern": "^bdt_[0-9a-f]{64}$"
     },
     "Enforcement": {
       "description": "Who enforces a thread's permission mode.",
@@ -1137,6 +1281,26 @@
           "description": "A `configure` change that does not fit the schema, names a file that\nis not there, or would break a rule of the bot files. Nothing was\nwritten. The message says which key and why.",
           "type": "string",
           "const": "invalid_config"
+        },
+        {
+          "description": "On TCP, the hello carried no token, or one that is unknown or\nrevoked. Sent after a fixed delay, and the connection closes.",
+          "type": "string",
+          "const": "unauthenticated"
+        },
+        {
+          "description": "On TCP, the pairing proof matched no open code. Sent after a fixed\ndelay, and the connection closes.",
+          "type": "string",
+          "const": "invalid_code"
+        },
+        {
+          "description": "`create_pairing_code` on a server with no TCP listener.",
+          "type": "string",
+          "const": "not_listening"
+        },
+        {
+          "description": "`revoke_device` named a device the server does not have.",
+          "type": "string",
+          "const": "no_such_device"
         }
       ]
     },
@@ -1398,6 +1562,10 @@
           "type": "string",
           "enum": [
             "start_worker",
+            "start_session",
+            "read_session",
+            "message_session",
+            "stop_session",
             "message_bot",
             "hand_off_task",
             "escalate",
@@ -1725,6 +1893,23 @@
           "required": [
             "type",
             "handed"
+          ]
+        },
+        {
+          "description": "A task that others of the bot's tasks come after ended: they may\nstart or finish now, or wait on a task that will never be done.",
+          "type": "object",
+          "properties": {
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_order"
+            }
+          },
+          "required": [
+            "type",
+            "task"
           ]
         },
         {
@@ -2332,6 +2517,119 @@
       "description": "The harness's own name for a thread's conversation, which the adapter\nneeds to resume it in a new process: a session id, a thread id, or for\nsome harnesses a file path. Opaque outside the adapter that issued it.",
       "type": "string"
     },
+    "Notification": {
+      "description": "One notification, as the server pushes it and as a `command` or\n`webhook` notifier receives it.",
+      "type": "object",
+      "properties": {
+        "ask": {
+          "description": "Present for `decision` only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ask"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "description": "When it happened.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "bot": {
+          "description": "The name of the bot the event is about.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "description": "The task's summary, its failure reason, or a turn's failure message.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event": {
+          "$ref": "#/$defs/NotifiedEvent"
+        },
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "description": "One line, at most 120 characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "at",
+        "title"
+      ]
+    },
+    "NotificationFrame": {
+      "description": "The `notification` frame.",
+      "type": "object",
+      "properties": {
+        "notification": {
+          "$ref": "#/$defs/Notification"
+        }
+      },
+      "required": [
+        "notification"
+      ]
+    },
+    "NotifiedEvent": {
+      "description": "What a server may notify about.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "task_finished",
+            "task_failed",
+            "turn_finished",
+            "turn_failed"
+          ]
+        },
+        {
+          "description": "Something waits on the person.",
+          "type": "string",
+          "const": "decision"
+        }
+      ]
+    },
+    "OrderKind": {
+      "description": "What a task waits for from a task it comes after. Only a task that is\ndone lets it go.",
+      "oneOf": [
+        {
+          "description": "The task, and every task below it, gets no worker and hands off no\npart of itself until the other task is done.",
+          "type": "string",
+          "const": "start_after"
+        },
+        {
+          "description": "The task is worked on beside the other task, and is reported done\nonly once the other task is done.",
+          "type": "string",
+          "const": "finish_after"
+        }
+      ]
+    },
     "Origin": {
       "description": "Where a fact came from: who wrote it, how it came in, and whom the\nauthor acts for.\n\nOnly the daemon makes one, from what it authenticated, through\n`Identity`. The fields are private and the constructors keep them\nconsistent: the author is never in its own `on_behalf_of`, the daemon is\nnever in it, an address is in it once, and it is never longer than\n`MAX_CHAIN`.",
       "type": "object",
@@ -2354,6 +2652,70 @@
       "required": [
         "author",
         "via"
+      ]
+    },
+    "Paired": {
+      "description": "What the server answers a pairing hello with.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "description": "The device's name on the server.",
+          "$ref": "#/$defs/DeviceName"
+        },
+        "proof": {
+          "description": "The server's proof that it knows the code, for its own certificate.",
+          "type": "string"
+        },
+        "token": {
+          "description": "The device's token, for every later hello.",
+          "$ref": "#/$defs/DeviceToken"
+        }
+      },
+      "required": [
+        "device",
+        "token",
+        "proof"
+      ]
+    },
+    "PairingCode": {
+      "description": "A one-time pairing code, as `create_pairing_code` answers it.",
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "description": "The addresses the server listens on, as bound.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "code": {
+          "description": "The code, in four groups of four joined by `-`.",
+          "type": "string"
+        },
+        "expires_at": {
+          "description": "When the code stops working, in milliseconds since the Unix epoch.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "fingerprint": {
+          "description": "The SHA-256 of the server's certificate, as 64 lowercase hexadecimal\ndigits.",
+          "type": "string"
+        },
+        "notice": {
+          "description": "A sentence to show the person: what a paired device can do and whom\nit is for.",
+          "type": "string"
+        },
+        "role": {
+          "description": "The role of the device that pairs with it.",
+          "$ref": "#/$defs/DeviceRole"
+        }
+      },
+      "required": [
+        "code",
+        "fingerprint",
+        "addresses",
+        "role",
+        "expires_at",
+        "notice"
       ]
     },
     "PermissionMode": {
@@ -2414,11 +2776,44 @@
         },
         "profile": {
           "$ref": "#/$defs/ProfileId"
+        },
+        "sessions": {
+          "description": "Absent from a server that does not report them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProfileSessions"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "profile",
         "capabilities"
+      ]
+    },
+    "ProfileSessions": {
+      "description": "How many sessions a profile runs, and its cap.",
+      "type": "object",
+      "properties": {
+        "max": {
+          "description": "How many it may run at once: `profiles.<profile>.max_sessions`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "running": {
+          "description": "How many sessions the profile runs now.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "running",
+        "max"
       ]
     },
     "ProjectId": {
@@ -2840,6 +3235,91 @@
             "type",
             "task",
             "open"
+          ]
+        },
+        {
+          "description": "The task, or a task above it, comes after tasks that are not done.\n`waiting_on` lists them.",
+          "type": "object",
+          "properties": {
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_waiting"
+            },
+            "waiting_on": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TaskId"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "task",
+            "waiting_on"
+          ]
+        },
+        {
+          "description": "The link would join a task to itself, its own ancestor or subtask, or\nclose a loop of tasks that wait on each other.",
+          "type": "object",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "type": {
+              "type": "string",
+              "const": "order_loop"
+            }
+          },
+          "required": [
+            "type",
+            "task",
+            "after"
+          ]
+        },
+        {
+          "description": "The task already comes after as many tasks as it may.",
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "type": {
+              "type": "string",
+              "const": "too_many_links"
+            }
+          },
+          "required": [
+            "type",
+            "task",
+            "limit"
+          ]
+        },
+        {
+          "description": "A text that is shown on one line holds a control character, such as a\nline break.",
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/TextField"
+            },
+            "type": {
+              "type": "string",
+              "const": "control_character"
+            }
+          },
+          "required": [
+            "type",
+            "field"
           ]
         },
         {
@@ -3494,6 +3974,21 @@
           ]
         },
         {
+          "description": "What an `agent_command` request did: what the tool answered.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "command_result"
+            },
+            "result": true
+          },
+          "required": [
+            "kind",
+            "result"
+          ]
+        },
+        {
           "description": "How many steps a `prune_activity` request deleted.",
           "type": "object",
           "properties": {
@@ -3569,6 +4064,102 @@
             "kind",
             "capture",
             "bot"
+          ]
+        },
+        {
+          "description": "A `report_presence` request was taken.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "presence_reported"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A `register_notifier` request was taken.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notifier_registered"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "An `unregister_notifier` request was taken.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notifier_unregistered"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The code a `create_pairing_code` request made.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pairing_code"
+            }
+          },
+          "$ref": "#/$defs/PairingCode",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The paired devices.",
+          "type": "object",
+          "properties": {
+            "devices": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/DeviceInfo"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "devices"
+            }
+          },
+          "required": [
+            "kind",
+            "devices"
+          ]
+        },
+        {
+          "description": "A `revoke_device` request forgot the device and closed `closed` of\nits connections.",
+          "type": "object",
+          "properties": {
+            "closed": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "device": {
+              "$ref": "#/$defs/DeviceName"
+            },
+            "kind": {
+              "type": "string",
+              "const": "device_revoked"
+            }
+          },
+          "required": [
+            "kind",
+            "device",
+            "closed"
           ]
         }
       ]
@@ -3670,6 +4261,17 @@
         "log_id": {
           "description": "The id of the server's event log. State a client kept from a log\nwith another id is discarded.",
           "$ref": "#/$defs/LogId"
+        },
+        "paired": {
+          "description": "Only in answer to a hello with `pair`: the new device.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Paired"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "protocol": {
           "description": "The protocol version the server speaks, equal to the client's.",
@@ -4210,6 +4812,13 @@
       "description": "One task in full, as `read_task` answers.",
       "type": "object",
       "properties": {
+        "before": {
+          "description": "The ids of the tasks that come after this one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskId"
+          }
+        },
         "brief": {
           "description": "The prompt the task was filed with.",
           "type": "string"
@@ -4254,6 +4863,22 @@
       "description": "A task: a described chunk of work that one bot owns. It lives on the\nbot's stream.",
       "type": "string",
       "format": "uuid"
+    },
+    "TaskLink": {
+      "description": "A task another one comes after, and what it waits for.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/OrderKind",
+          "default": "start_after"
+        },
+        "task": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "task"
+      ]
     },
     "TaskPhase": {
       "description": "Where a task is in its life.\n\n```text\nqueued --the bot reads it--> working --reported done--> done\nqueued | working --reported failed, or the bot is removed--> failed\nqueued | working --cancelled, or a parent failed or was cancelled--> cancelled\n```",
@@ -4330,6 +4955,13 @@
       "description": "A task as the shell shows it. The server derives it from the bot's\nevents and the events of the task's threads; no command writes it.",
       "type": "object",
       "properties": {
+        "after": {
+          "description": "The tasks this one comes after, and what it waits for from each.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskLink"
+          }
+        },
         "bot": {
           "description": "The bot that owns the task.",
           "$ref": "#/$defs/BotId"
@@ -4395,6 +5027,13 @@
         "updated_at": {
           "description": "The time of the task's latest event or of the latest event of one of\nits threads, to the millisecond. A thread's event that changes nothing\nelse of the summary is not sent as a change.",
           "$ref": "#/$defs/Timestamp"
+        },
+        "waiting_on": {
+          "description": "The links that still hold the task back: its own to tasks that are\nnot done, and the `start_after` links of the tasks above it. Empty\nonce the task has ended.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskLink"
+          }
         }
       },
       "required": [
@@ -4480,6 +5119,11 @@
           "const": "setting_key"
         },
         {
+          "description": "A folder an agent names, as an absolute path.",
+          "type": "string",
+          "const": "path"
+        },
+        {
           "description": "The value a setting is changed to.",
           "type": "string",
           "const": "setting"
@@ -4497,6 +5141,12 @@
       "properties": {
         "archived": {
           "type": "boolean"
+        },
+        "ask_before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GatedTool"
+          }
         },
         "created_at": {
           "$ref": "#/$defs/Timestamp"
@@ -4535,6 +5185,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/NativeBinding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "opened_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
             },
             {
               "type": "null"
@@ -4633,8 +5293,26 @@
           "description": "What a thread is made of: where it runs, which agent runs it, and how.\nFixed at creation, apart from the model and the permission mode, which\nlater commands change.",
           "type": "object",
           "properties": {
+            "ask_before": {
+              "description": "The steps held for the person's yes in this thread on top of its\nbot's: what the preset the thread started from holds, and what the\nthread that started it held. Empty for a thread that started from no\npreset and no parent that held any, and for every thread recorded\nbefore presets held steps.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatedTool"
+              }
+            },
             "model": {
               "$ref": "#/$defs/ModelSelection"
+            },
+            "opened_by": {
+              "description": "The bot that opened the thread, for a plain session a bot's agent\nopened. Absent for a session a person opened, and for every thread\nrecorded before bots opened sessions.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BotId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "origin": {
               "$ref": "#/$defs/ThreadOrigin",

@@ -19,20 +19,27 @@ import (
 
 // answers says what each request method is answered with.
 var answers = map[string]string{
-	"subscribe":       "subscribed",
-	"unsubscribe":     "unsubscribed",
-	"describe_server": "server",
-	"thread_command":  "outcome",
-	"project_command": "outcome",
-	"bot_command":     "outcome",
-	"submit_task":     "task_submitted",
-	"read_task":       "task",
-	"capture":         "capture_stored",
-	"item_output":     "item_output",
-	"curate_memory":   "memory",
-	"query_activity":  "activity",
-	"prune_activity":  "pruned",
-	"configure":       "configured",
+	"subscribe":           "subscribed",
+	"unsubscribe":         "unsubscribed",
+	"describe_server":     "server",
+	"thread_command":      "outcome",
+	"project_command":     "outcome",
+	"bot_command":         "outcome",
+	"submit_task":         "task_submitted",
+	"read_task":           "task",
+	"capture":             "capture_stored",
+	"item_output":         "item_output",
+	"curate_memory":       "memory",
+	"query_activity":      "activity",
+	"prune_activity":      "pruned",
+	"configure":           "configured",
+	"agent_command":       "command_result",
+	"report_presence":     "presence_reported",
+	"register_notifier":   "notifier_registered",
+	"unregister_notifier": "notifier_unregistered",
+	"create_pairing_code": "pairing_code",
+	"list_devices":        "devices",
+	"revoke_device":       "device_revoked",
 }
 
 // Options says how to connect.
@@ -486,7 +493,9 @@ func (c *Client) sendSubscribe(s *sub) {
 	s.setSync(Syncing, "")
 	body := protocol.RequestBody{Method: "subscribe", Subscription: &wire, Target: &s.target}
 	if seq, has := s.sequence(); s.resumes && has && seq != nil {
-		body.After = seq
+		// after is a sequence here; other methods give it another type, so
+		// the merged body carries it raw.
+		body.After, _ = json.Marshal(*seq)
 	}
 	id := c.nextCall
 	c.nextCall++
