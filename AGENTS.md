@@ -4,13 +4,15 @@ Follow [odonckers/conventions](https://github.com/odonckers/conventions) for the
 
 Client packages for [botd](https://github.com/odonckers/botd)'s wire protocol, one folder per language. The Rust client, `botd-client`, lives in botd and is the reference: these packages keep its behavior and its names, in each language's own style.
 
+`bitloop/` holds the bindings of Bitloop, botd's agent loop, for other languages: a Rust crate, `bitloop-ffi`, exported with UniFFI, and the Swift package `Bitloop`, whose `Package.swift` is at the root. The loop itself is the `bitloop` crate in botd, pinned by commit in `bitloop/Cargo.toml`. The bindings wrap it and add no behavior of their own.
+
 ## Rules
 
-- Only the wire protocol. No reading botd's files, database or config beyond `[hosts]`, and no shelling out to `bot`. If a package needs something the protocol lacks, it goes into botd's spec first.
+- Only the wire protocol, or only a model provider. A client package reads no botd file, database or config beyond `[hosts]`, and never shells out to `bot`. If it needs something the protocol lacks, that goes into botd's spec first. Bitloop's bindings reach only the provider's `base_url`: no botd file, no daemon, no command, and no tool but the ones the app hands them. A change to the loop goes into botd's `bitloop` crate first.
 - No process of its own. A package opens one connection. It runs a bridge command only when a route names one, and starts botd only when the caller passes an autostart command.
 - Types are generated from `protocol/`. To follow botd, copy the schema from a botd commit with `npm run protocol -- --sync <commit>` in `typescript/`, then regenerate every language (`uv run python scripts/protocol.py` in `python/`, `go generate ./...` in `go/`), and commit `protocol/` with the generated files.
 - A view folds the events it models exactly. Inbox and decision events take a fresh snapshot instead, and an event kind newer than the package only takes its version, as the protocol says.
-- Every package's tests run against a real botd built from `protocol/SOURCE`, with `testing/claude/` first on its `PATH`. A thread view folded from events must equal a fresh snapshot.
+- Every package's tests run against a real botd built from `protocol/SOURCE`, with `testing/claude/` first on its `PATH`. A thread view folded from events must equal a fresh snapshot. Bitloop's tests talk to a local fake model server instead, since the bindings never reach botd.
 
 ## Commands
 
@@ -31,3 +33,10 @@ Go, in `go/`:
 - `go test -race ./...`: unit and protocol tests, and with `BOTD_BIN` and `BOT_BIN` set, the tests against a real server.
 - `go vet ./...`, `gofmt -l .`, `go build ./...`.
 - `go run ./internal/protocolgen -schema ../protocol -out protocol/types.go -check`: fails when the generated types are stale.
+
+Bitloop, in `bitloop/`:
+
+- `cargo test`: the agent against a local fake OpenAI-compatible server.
+- `cargo fmt --check`, `cargo clippy --all-targets --features bindgen -- -D warnings`.
+- `scripts/swift-bindings.sh`: generates the Swift bindings into `build/swift`, on Linux or macOS.
+- On macOS, from the root: `bitloop/scripts/build-xcframework.sh`, then `swift test`.

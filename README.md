@@ -2,6 +2,8 @@
 
 Packages for building on [botd](https://github.com/odonckers/botd)'s open protocols: a client for front ends, and later a memory server, in TypeScript, Python and Go.
 
+It also holds [Bitloop for Swift](./bitloop): botd's agent loop, bound to Swift, so an iPhone or Mac app can chat with a model provider such as Mistral or Fireworks AI directly.
+
 botd is a daemon that runs bots and sessions on top of coding agents. Anyone can write a front end for it from the [wire protocol](https://github.com/odonckers/botd/tree/main/docs/specs/wire) alone. These packages do the parts every front end repeats: framing, the hello, command ids, heartbeats, reconnecting, and folding a snapshot and its events into a view that stays right.
 
 | Language   | Client                                     | Status        |
@@ -27,6 +29,7 @@ Nothing is published to a registry yet.
 - `protocol/`: botd's wire protocol schema, copied from the botd commit in `protocol/SOURCE`. Every language generates its types from it.
 - `testing/claude/`: a stand-in Claude Code that replays recorded turns, so each package's tests run real turns through a real botd.
 - `typescript/`, `python/`, `go/`: one folder per language.
+- `bitloop/`: Bitloop's bindings, a Rust crate with UniFFI, and the Swift package whose `Package.swift` sits at the root.
 
 ## Releases
 
