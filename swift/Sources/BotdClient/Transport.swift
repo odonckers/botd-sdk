@@ -76,13 +76,13 @@ let connectSeconds: TimeInterval = 10
 
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let once = Once()
-                func finish(_ result: Result<Void, Error>) {
+                @Sendable func finish(_ result: Result<Void, Error>) {
                     guard once.claim() else { return }
                     connection.stateUpdateHandler = nil
                     if case .failure = result { connection.cancel() }
                     continuation.resume(with: result)
                 }
-                func failure(_ error: NWError?) -> BotdError {
+                @Sendable func failure(_ error: NWError?) -> BotdError {
                     if case .fingerprint(let pinned) = pin, let fingerprint = seen.get(), fingerprint != pinned {
                         return BotdError(
                             .certificateChanged,
