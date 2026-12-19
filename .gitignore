@@ -1,0 +1,3 @@
+# The Swift package at the root, for Bitloop.
+/.build
+/.swiftpm
