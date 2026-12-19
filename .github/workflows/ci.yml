@@ -147,3 +147,31 @@ jobs:
           workspaces: bitloop
       - run: bitloop/scripts/build-xcframework.sh
       - run: swift test
+
+  # The Swift client: its types are current, its unit tests, and pairing
+  # with, connecting to and driving a real botd over TCP and TLS, which
+  # needs Network.framework.
+  swift-client:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: odonckers/botd
+          path: botd
+          fetch-depth: 0
+      - run: git -C botd checkout "$(cat protocol/SOURCE)"
+      - run: python3 swift/scripts/protocol.py --check
+      - run: rustup toolchain install
+        working-directory: botd
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: botd
+      - run: cargo build --release --locked -p botd --bins
+        working-directory: botd
+      - run: brew install postgresql@16
+      - run: swift build --build-tests
+      - run: swift test
+        env:
+          BOTD_BIN: ${{ github.workspace }}/botd/target/release/botd
+          BOT_BIN: ${{ github.workspace }}/botd/target/release/bot

@@ -33,6 +33,13 @@ ANSWERS = {
     "query_activity": "activity",
     "prune_activity": "pruned",
     "configure": "configured",
+    "agent_command": "command_result",
+    "report_presence": "presence_reported",
+    "register_notifier": "notifier_registered",
+    "unregister_notifier": "notifier_unregistered",
+    "create_pairing_code": "pairing_code",
+    "list_devices": "devices",
+    "revoke_device": "device_revoked",
 }
 
 HELLO_SECONDS = 30.0

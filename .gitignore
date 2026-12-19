@@ -1,3 +1,4 @@
-# The Swift package at the root, for Bitloop.
+# The Swift package at the root: BotdClient and Bitloop.
 /.build
 /.swiftpm
+/Package.resolved
