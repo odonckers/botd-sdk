@@ -115,7 +115,7 @@ Run `python3 testing/contacts/live.py /path/to/botd 124` with PostgreSQL 16 or n
 
 ## Editing saved bot settings
 
-Use the managed bot UUID on an authenticated operator connection. The [server field matrix](https://github.com/odonckers/botd/blob/bcdc47ec925e3992516df3d11a40046e1d06d1e5/docs/specs/wire/bot-editor.md) describes all 21 keys. This helper exposes only the description ([#127](https://github.com/odonckers/botd/pull/127)) and the optional built-in animation control ([#128](https://github.com/odonckers/botd/pull/128)). The ID stays read-only. Keep local posters and all other fields unavailable. Directory access grants no editing authority.
+Use the managed bot UUID on an authenticated operator connection. The [server field matrix](https://github.com/odonckers/botd/blob/b664d0f0b01cfd4b30acb4fc3c8cd35df73c803c/docs/specs/wire/bot-editor.md) describes all 21 keys. This helper exposes only the description ([#127](https://github.com/odonckers/botd/pull/127)) and the optional built-in animation control ([#128](https://github.com/odonckers/botd/pull/128)). The ID stays read-only. Keep local posters and all other fields unavailable. Directory access grants no editing authority.
 
 | Client | Read | Persist one edit |
 | --- | --- | --- |
@@ -126,11 +126,20 @@ Use the managed bot UUID on an authenticated operator connection. The [server fi
 
 An absent description inherits the default. Empty text explicitly sets an empty description. Clear with `clear_description` or Swift `.clearDescription`. Only enable animation when the form includes the avatar control. Offer its filtered choices, preserve unfamiliar saved IDs, and use `set_avatar` with one choice or `clear_avatar` without a value (Swift `.setAvatar(.orbit)` or `.clearAvatar`).
 
-Keep only the latest form in memory on its original connection. Its opaque revision covers the whole file. Submit one explicit change. Never split a combined draft into separate saves. Acknowledgment confirms persistence only. Read back before another edit and check runtime reload separately. Discard the form on reconnect, conflict or unconfirmed outcome. Ask the operator to review a fresh read before retrying.
+[Server #132](https://github.com/odonckers/botd/pull/132) can commit both fields under one revision. Enable this only when the form offers an avatar control and explicitly sets `atomic_description_avatar` to true. Otherwise keep a combined draft without submitting it. Each edit can set or clear its field.
+
+| Client | Capability | Single request for both fields |
+| --- | --- | --- |
+| Swift | `form.atomicDescriptionAvatar` | `try await client.saveBotSettings(form, edits: [.setDescription(text), .setAvatar(.orbit)])` |
+| TypeScript | `form.atomicDescriptionAvatar` | `await client.saveBotSettings(form, [descriptionEdit, avatarEdit])` |
+| Python | `form.atomic_description_avatar` | `await client.save_bot_settings(form, [description_edit, avatar_edit])` |
+| Go | `form.AtomicDescriptionAvatar()` | `err = client.SaveBotSettings(ctx, form, descriptionEdit, avatarEdit)` |
+
+Keep only the latest form in memory on its original connection. Its opaque revision covers the whole file. Never split a combined draft into separate saves. Acknowledgment confirms persistence only. Read back before another edit and check runtime reload separately. Discard the form on reconnect, conflict or unconfirmed outcome. Ask the operator to review a fresh read before retrying.
 
 An older daemon returns `unknown_method`. Keep the form disabled on that server. Handle `forbidden` as a refusal. Refresh after `config_conflict`, `invalid_config` or `unavailable`. No fallback to configure or automatic retry occurs.
 
-Run `python3 testing/contacts/live.py --settings /path/to/botd 128` against a matching build using the directory test prerequisites. Use `127` for description only and `old` for the published pin. All writes target a fresh disposable home.
+Run `python3 testing/contacts/live.py --settings /path/to/botd 132` against a matching build using the directory test prerequisites. Use `128` for individual edits, `127` for description only and `old` for the published pin. All writes target a fresh disposable home.
 
 ## Releases
 

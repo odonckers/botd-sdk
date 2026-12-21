@@ -1,6 +1,7 @@
 package botd
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -37,19 +38,23 @@ func TestSettingsRoles(t *testing.T) {
 }
 
 func TestSettingsChoices(t *testing.T) {
+	data, err := os.ReadFile("../../testing/contacts/settings-unknown.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	fake := startFake(t)
 	fake.onFrame = func(conn *fakeConn, f protocol.ClientFrame) {
 		if f.Type != "request" {
 			return
 		}
-		form := map[string]any{"bot": fixtureBot, "revision": "opaque", "description": nil, "avatar": map[string]any{"value": "future", "choices": []string{"orbit", "future"}}}
-		conn.send(map[string]any{"type": "response", "id": f.ID, "body": map[string]any{"kind": "bot_settings", "settings": form}})
+		conn.send(map[string]any{"type": "response", "id": f.ID, "body": json.RawMessage(data)})
+
 	}
 	c := connectTo(t, fake.routes()...)
 	defer c.Close()
 	ctx := testContext(t)
 	form, err := c.ReadBotSettings(ctx, fixtureBot)
-	if err != nil || form.Avatar == nil || *form.Avatar.Value != "future" || strings.Join(form.Avatar.Choices, ",") != "orbit" {
+	if err != nil || form.AtomicDescriptionAvatar() || form.Avatar == nil || *form.Avatar.Value != "future" || strings.Join(form.Avatar.Choices, ",") != "orbit" {
 		t.Fatal("unexpected choices", err)
 	}
 	path := "file:///private"
@@ -112,6 +117,44 @@ func TestDisposableSettings(t *testing.T) {
 	form = read()
 	if form.Description != nil {
 		t.Fatal("expected inherited description")
+	}
+	if form.AtomicDescriptionAvatar() != (version == "132") {
+		t.Fatal("wrong capability")
+	}
+	text, icon := "Plan the day", "orbit"
+	pair := []BotSettingEdit{{"set_avatar", &icon}, {"set_description", &text}}
+	if form.AtomicDescriptionAvatar() {
+		clear := []BotSettingEdit{{Op: "clear_description"}, {Op: "clear_avatar"}}
+		if !IsCode(c.SaveBotSettings(ctx, form, clear[1], pair[0]), "invalid_config") {
+			t.Fatal("duplicate accepted")
+		}
+		if err := c.SaveBotSettings(ctx, form, pair...); err != nil {
+			t.Fatal(err)
+		}
+		if !IsCode(c.SaveBotSettings(ctx, form, clear...), "config_conflict") {
+			t.Fatal("stale pair accepted")
+		}
+		check := func() {
+			form = read()
+			if form.Description == nil || *form.Description != text || form.Avatar == nil || form.Avatar.Value == nil || *form.Avatar.Value != icon {
+				t.Fatal("expected complete pair")
+			}
+		}
+		check()
+		long := strings.Repeat("x", 9000)
+		if !IsCode(c.SaveBotSettings(ctx, form, clear[1], BotSettingEdit{"set_description", &long}), "invalid_config") {
+			t.Fatal("invalid pair accepted")
+		}
+		check()
+		if err := c.SaveBotSettings(ctx, form, clear...); err != nil {
+			t.Fatal(err)
+		}
+		form = read()
+		if form.Description != nil || form.Avatar.Value != nil {
+			t.Fatal("failed to clear pair")
+		}
+	} else if !IsCode(c.SaveBotSettings(ctx, form, pair...), "invalid_config") {
+		t.Fatal("unsupported batch accepted")
 	}
 	if version == "127" {
 		if form.Avatar != nil {

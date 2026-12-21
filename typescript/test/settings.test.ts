@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connect } from "../src/index.ts";
@@ -31,15 +32,15 @@ test("only operators request settings and error text stays private", async () =>
 test("offer known choices only and require a save acknowledgment", async () => {
   const fake = await FakeServer.start();
   const client = await local(fake.path);
-  const body = {
-    kind: "bot_settings",
-    settings: { bot, description: null, revision: "opaque", avatar: { value: "future", choices: ["orbit", "future"] } },
-  };
+  const body = JSON.parse(
+    readFileSync(new URL("../../testing/contacts/settings-unknown.json", import.meta.url), "utf8"),
+  );
   fake.onFrame = (conn, f) => {
-    if (f.type === "request") conn.send({ type: "response", id: f.id, body: body as never });
+    if (f.type === "request") conn.send({ type: "response", id: f.id, body });
   };
   try {
     const form = await client.readBotSettings(bot);
+    assert.equal(form.atomicDescriptionAvatar, false);
     assert.deepEqual(form.avatar, { value: "future", choices: ["orbit"] });
     for (const op of ["set_avatar", "set_id", "set_tools"])
       await assert.rejects(client.saveBotSettings(form, { op, value: "file:///private" } as never), {
@@ -70,6 +71,30 @@ test("disposable settings", { skip: !process.env.SETTINGS_BOT }, async () => {
     await client.saveBotSettings(form, { op: "clear_description" });
     form = await client.readBotSettings(bot);
     assert.equal(form.description, null);
+    assert.equal(form.atomicDescriptionAvatar, version === "132");
+    const pair = [
+      { op: "set_avatar", value: "orbit" },
+      { op: "set_description", value: "Plan the day" },
+    ] as const;
+    if (form.atomicDescriptionAvatar) {
+      await assert.rejects(client.saveBotSettings(form, [{ op: "clear_avatar" }, pair[0]]), { code: "invalid_config" });
+      await client.saveBotSettings(form, pair);
+      const clear = [{ op: "clear_description" }, { op: "clear_avatar" }] as const;
+      await assert.rejects(client.saveBotSettings(form, clear), { code: "config_conflict" });
+      form = await client.readBotSettings(bot);
+      assert.deepEqual([form.description, form.avatar?.value], ["Plan the day", "orbit"]);
+      await assert.rejects(
+        client.saveBotSettings(form, [{ op: "clear_avatar" }, { op: "set_description", value: "x".repeat(9000) }]),
+        { code: "invalid_config" },
+      );
+      form = await client.readBotSettings(bot);
+      assert.deepEqual([form.description, form.avatar?.value], ["Plan the day", "orbit"]);
+      await client.saveBotSettings(form, clear);
+      form = await client.readBotSettings(bot);
+      assert.deepEqual([form.description, form.avatar?.value], [null, null]);
+    } else {
+      await assert.rejects(client.saveBotSettings(form, pair), { code: "invalid_config" });
+    }
     if (version === "127") {
       assert.equal(form.avatar, undefined);
       return;

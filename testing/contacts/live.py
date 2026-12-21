@@ -116,12 +116,12 @@ def run(binary, version, languages, settings=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("version", choices=("old", "122", "124", "127", "128"))
+    parser.add_argument("version", choices=("old", "122", "124", "127", "128", "132"))
     parser.add_argument("languages", nargs="*")
     parser.add_argument("--settings", action="store_true")
     options = parser.parse_args()
     if options.settings and options.version == "122":
         parser.error("Use old or 124 to test unsupported settings")
-    if not options.settings and options.version in ("127", "128"):
-        parser.error("Use --settings with 127 or 128")
+    if not options.settings and options.version in ("127", "128", "132"):
+        parser.error("Use --settings with 127, 128 or 132")
     run(options.binary, options.version, options.languages or COMMANDS, options.settings)

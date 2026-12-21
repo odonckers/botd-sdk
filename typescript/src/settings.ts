@@ -3,6 +3,7 @@ import { BotdError } from "./wire.ts";
 type Avatar = "orbit" | "blink" | "bounce";
 
 export interface BotSettings {
+  readonly atomicDescriptionAvatar: boolean;
   readonly bot: string;
   readonly description: string | null;
   readonly avatar?: { readonly value: string | null; readonly choices: readonly Avatar[] };
@@ -50,7 +51,7 @@ export function settingsSnapshot(raw: unknown, bot: string) {
     (description !== null && typeof description !== "string")
   )
     throw invalid;
-  if (avatar == null) return { form: Object.freeze({ bot, description }), revision };
+  if (avatar == null) return { form: Object.freeze({ bot, description, atomicDescriptionAvatar: false }), revision };
   if (typeof avatar !== "object" || !("value" in avatar) || !("choices" in avatar)) throw invalid;
   const { value, choices } = avatar;
   if (
@@ -61,7 +62,13 @@ export function settingsSnapshot(raw: unknown, bot: string) {
     throw invalid;
   const offered = choices.filter((v): v is Avatar => v === "orbit" || v === "blink" || v === "bounce");
   return {
-    form: Object.freeze({ bot, description, avatar: Object.freeze({ value, choices: Object.freeze(offered) }) }),
+    form: Object.freeze({
+      bot,
+      description,
+      atomicDescriptionAvatar:
+        "atomic_description_avatar" in raw.settings && raw.settings.atomic_description_avatar === true,
+      avatar: Object.freeze({ value, choices: Object.freeze(offered) }),
+    }),
     revision,
   };
 }

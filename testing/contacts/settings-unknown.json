@@ -1,0 +1,11 @@
+{
+  "kind": "bot_settings",
+  "settings": {
+    "bot": "00000000-0000-4000-8000-000000000007",
+    "revision": "opaque",
+    "description": null,
+    "avatar": { "value": "future", "choices": ["orbit", "future"] },
+    "atomic_description_avatar": "true",
+    "future_control": { "editable": true }
+  }
+}

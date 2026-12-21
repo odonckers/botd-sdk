@@ -17,6 +17,7 @@ class BotSettings:
     bot: str
     description: str | None
     avatar: AvatarSetting | None
+    atomic_description_avatar: bool
     _revision: str = field(repr=False)
     _session: object = field(repr=False)
 
@@ -58,4 +59,5 @@ def snapshot(raw: dict, bot: str, session: object) -> BotSettings:
         if not isinstance(choices, list) or not all(isinstance(x, str) for x in choices):
             raise invalid
         avatar = AvatarSetting(control["value"], tuple(x for x in choices if x in ("orbit", "blink", "bounce")))
-    return BotSettings(bot, form["description"], avatar, revision, session)
+    atomic = avatar is not None and form.get("atomic_description_avatar") is True
+    return BotSettings(bot, form["description"], avatar, atomic, revision, session)

@@ -230,16 +230,22 @@ class Client:
         answer = await self._settings_request({"method": "read_bot_settings", "bot": bot})
         return snapshot(answer, bot, self._directory_session)
 
-    async def save_bot_settings(self, form: BotSettings, edit: BotSettingEdit) -> None:
-        """Persist one change. Read again after every attempt, without automatic retry."""
-        if not isinstance(edit, BotSettingEdit):
-            raise BotdError("invalid_config", "Expected one bot setting.")
+    async def save_bot_settings(self, form: BotSettings, edit: BotSettingEdit | list[BotSettingEdit]) -> None:
+        """Persist one change or a supported atomic pair. Read again after every attempt, without automatic retry."""
+        edits = edit if isinstance(edit, list) else [edit]
+        if len(edits) != 1 and not (len(edits) == 2 and form.atomic_description_avatar):
+            raise BotdError("invalid_config", "Unsupported bot settings combination.")
+        if not all(isinstance(item, BotSettingEdit) for item in edits):
+            raise BotdError("invalid_config", "Invalid bot setting.")
+        operations = [item._operation(form) for item in edits]
+        if len({item["op"].split("_", 1)[1] for item in operations}) != len(edits):
+            raise BotdError("invalid_config", "Duplicate field.")
         answer = await self._settings_request(
             {
                 "method": "save_bot_settings",
                 "bot": form.bot,
                 "expected_revision": form._revision,
-                "edits": [edit._operation(form)],
+                "edits": operations,
             },
             form,
         )

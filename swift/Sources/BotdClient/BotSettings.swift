@@ -13,6 +13,8 @@ public struct BotSettings: Sendable {
     public let description: String?
     /// Nil means the server did not offer this control.
     public let avatar: Avatar?
+    /// True only when this form offers both controls and a single combined commit.
+    public let atomicDescriptionAvatar: Bool
     fileprivate let revision: String
     fileprivate let session: UUID
 }
@@ -71,29 +73,46 @@ extension Client {
             avatar = .init(value: try optionalText(control["value"]), choices: offered)
         }
         return BotSettings(bot: bot, description: try optionalText(form["description"]), avatar: avatar,
+                           atomicDescriptionAvatar: avatar != nil && form["atomic_description_avatar"] == .bool(true),
                            revision: revision, session: session)
     }
 
     /// Confirms persistence only. Never retry a stale or unconfirmed save automatically.
     public func saveBotSettings(_ form: BotSettings, edit: BotSettingEdit) async throws {
-        let unsupported = BotdError("invalid_config", "This animation is unavailable.")
-        let operation: [String: JSONValue]
-        switch edit {
-        case .setDescription(let text):
-            operation = ["op": .string("set_description"), "value": .string(text)]
-        case .clearDescription:
-            operation = ["op": .string("clear_description")]
-        case .setAvatar(let choice):
-            guard form.avatar?.choices.contains(choice) == true else { throw unsupported }
-            operation = ["op": .string("set_avatar"), "value": .string(choice.rawValue)]
-        case .clearAvatar:
-            guard form.avatar != nil else { throw unsupported }
-            operation = ["op": .string("clear_avatar")]
+        try await saveBotSettings(form, edits: [edit])
+    }
+
+    /// One save request, with at most one operation per field. Never split a draft.
+    public func saveBotSettings(_ form: BotSettings, edits: [BotSettingEdit]) async throws {
+        guard edits.count == 1 || (edits.count == 2 && form.atomicDescriptionAvatar) else {
+            throw BotdError("invalid_config", "Unsupported bot settings combination.")
+        }
+        var fields = Set<String>()
+        let operations = try edits.map { edit -> JSONValue in
+            let (field, operation) = try settingsOperation(edit, form: form)
+            guard fields.insert(field).inserted else { throw BotdError("invalid_config", "Duplicate field.") }
+            return .object(operation)
         }
         let raw = try await settingsRequest([
             "method": .string("save_bot_settings"), "bot": .string(form.bot.rawValue),
-            "expected_revision": .string(form.revision), "edits": .array([.object(operation)]),
+            "expected_revision": .string(form.revision), "edits": .array(operations),
         ], session: form.session)
         guard raw["kind"] == .string("bot_settings_saved") else { throw invalidForm }
+    }
+
+    private func settingsOperation(_ edit: BotSettingEdit, form: BotSettings) throws -> (String, [String: JSONValue]) {
+        let unsupported = BotdError("invalid_config", "This animation is unavailable.")
+        switch edit {
+        case .setDescription(let text):
+            return ("description", ["op": .string("set_description"), "value": .string(text)])
+        case .clearDescription:
+            return ("description", ["op": .string("clear_description")])
+        case .setAvatar(let choice):
+            guard form.avatar?.choices.contains(choice) == true else { throw unsupported }
+            return ("avatar", ["op": .string("set_avatar"), "value": .string(choice.rawValue)])
+        case .clearAvatar:
+            guard form.avatar != nil else { throw unsupported }
+            return ("avatar", ["op": .string("clear_avatar")])
+        }
     }
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/odonckers/botd-sdk/go/protocol"
 )
@@ -18,7 +19,11 @@ type BotSettings struct {
 	revision    string
 	owner       protocol.BotId
 	offered     []string
+	atomic      bool
 }
+
+// AtomicDescriptionAvatar reports whether both controls can share a single save.
+func (s BotSettings) AtomicDescriptionAvatar() bool { return s.atomic }
 
 type AvatarSetting struct {
 	Value   *string
@@ -70,33 +75,26 @@ func (c *Client) ReadBotSettings(ctx context.Context, bot protocol.BotId) (BotSe
 	if err != nil {
 		return BotSettings{}, err
 	}
-	var answer struct {
-		Settings struct {
-			Bot         protocol.BotId
-			Revision    string
-			Description json.RawMessage
-			Avatar      *struct {
-				Value   json.RawMessage
-				Choices []json.RawMessage
-			}
-		}
-	}
+	var envelope map[string]json.RawMessage
+	var s map[string]json.RawMessage
 	invalid := errorf("malformed", "Invalid bot settings response.")
-	if response.body.Kind != "bot_settings" || json.Unmarshal(response.raw, &answer) != nil {
+	if response.body.Kind != "bot_settings" || json.Unmarshal(response.raw, &envelope) != nil || json.Unmarshal(envelope["settings"], &s) != nil {
 		return BotSettings{}, invalid
 	}
-	s := answer.Settings
-	form := BotSettings{Bot: bot, owner: bot, session: session, revision: s.Revision}
-	if s.Bot != bot || s.Revision == "" || json.Unmarshal(s.Description, &form.Description) != nil {
+	form := BotSettings{owner: bot, session: session}
+	if json.Unmarshal(s["bot"], &form.Bot) != nil || form.Bot != bot || json.Unmarshal(s["revision"], &form.revision) != nil || form.revision == "" || json.Unmarshal(s["description"], &form.Description) != nil {
 		return BotSettings{}, invalid
 	}
-	if a := s.Avatar; a != nil {
+	if raw := s["avatar"]; raw != nil && string(raw) != "null" {
+		var avatar map[string]json.RawMessage
+		var choices []json.RawMessage
 		form.Avatar = &AvatarSetting{}
-		if a.Choices == nil || json.Unmarshal(a.Value, &form.Avatar.Value) != nil {
+		if json.Unmarshal(raw, &avatar) != nil || json.Unmarshal(avatar["choices"], &choices) != nil || choices == nil || json.Unmarshal(avatar["value"], &form.Avatar.Value) != nil {
 			return BotSettings{}, invalid
 		}
+		form.atomic = string(s["atomic_description_avatar"]) == "true"
 		form.offered = []string{}
-		for _, raw := range a.Choices {
+		for _, raw := range choices {
 			var choice *string
 			if json.Unmarshal(raw, &choice) != nil || choice == nil {
 				return BotSettings{}, invalid
@@ -112,16 +110,27 @@ func (c *Client) ReadBotSettings(ctx context.Context, bot protocol.BotId) (BotSe
 }
 
 // SaveBotSettings confirms persistence only. Read again after any save attempt.
-func (c *Client) SaveBotSettings(ctx context.Context, form BotSettings, edit BotSettingEdit) error {
-	switch {
-	case edit.Op == "set_description" && edit.Value != nil:
-	case edit.Op == "clear_description" && edit.Value == nil:
-	case edit.Op == "set_avatar" && edit.Value != nil && slices.Contains(form.offered, *edit.Value):
-	case edit.Op == "clear_avatar" && edit.Value == nil && form.offered != nil:
-	default:
-		return errorf("invalid_config", "Unsupported bot setting.")
+func (c *Client) SaveBotSettings(ctx context.Context, form BotSettings, edits ...BotSettingEdit) error {
+	if len(edits) != 1 && !(len(edits) == 2 && form.atomic) {
+		return errorf("invalid_config", "Unsupported bot settings combination.")
 	}
-	response, _, err := c.settingsRequest(ctx, map[string]any{"method": "save_bot_settings", "bot": form.Bot, "expected_revision": form.revision, "edits": []BotSettingEdit{edit}}, &form)
+	seen := map[string]bool{}
+	for _, edit := range edits {
+		switch {
+		case edit.Op == "set_description" && edit.Value != nil:
+		case edit.Op == "clear_description" && edit.Value == nil:
+		case edit.Op == "set_avatar" && edit.Value != nil && slices.Contains(form.offered, *edit.Value):
+		case edit.Op == "clear_avatar" && edit.Value == nil && form.offered != nil:
+		default:
+			return errorf("invalid_config", "Unsupported bot setting.")
+		}
+		_, field, _ := strings.Cut(edit.Op, "_")
+		if seen[field] {
+			return errorf("invalid_config", "Duplicate field.")
+		}
+		seen[field] = true
+	}
+	response, _, err := c.settingsRequest(ctx, map[string]any{"method": "save_bot_settings", "bot": form.Bot, "expected_revision": form.revision, "edits": edits}, &form)
 	if err != nil {
 		return err
 	}

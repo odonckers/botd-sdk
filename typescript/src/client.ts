@@ -233,11 +233,17 @@ export class Client {
     return form;
   }
 
-  /** Confirm one persisted edit. Read again before editing further. */
-  async saveBotSettings(form: BotSettings, edit: BotSettingEdit): Promise<void> {
+  /** Persist one edit or a supported atomic pair. Read again before editing further. */
+  async saveBotSettings(form: BotSettings, edit: BotSettingEdit | readonly BotSettingEdit[]): Promise<void> {
+    const items: readonly BotSettingEdit[] = Array.isArray(edit) ? edit : [edit as BotSettingEdit];
+    if (items.length !== 1 && !(items.length === 2 && form.atomicDescriptionAvatar))
+      throw new BotdError("invalid_config", "Unsupported bot settings combination.");
+    const edits = Array.from(items, (item) => operation(form, item));
+    if (new Set(edits.map((item) => item.op.split("_")[1])).size !== items.length)
+      throw new BotdError("invalid_config", "Duplicate field.");
     const slot = this.#settings.get(form);
     const answer = await this.#settingsRequest(
-      { method: "save_bot_settings", bot: form.bot, expected_revision: slot?.revision, edits: [operation(form, edit)] },
+      { method: "save_bot_settings", bot: form.bot, expected_revision: slot?.revision, edits },
       slot?.session,
     );
     if (!answer || typeof answer !== "object" || !("kind" in answer) || answer.kind !== "bot_settings_saved")

@@ -1,4 +1,6 @@
+import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -32,17 +34,11 @@ async def test_settings_policy(fake, role):
 
 async def test_settings_choices(fake):
     client = await local(fake.path)
-    form = {
-        "bot": BOT,
-        "revision": "opaque",
-        "description": None,
-        "avatar": {"value": "future", "choices": ["orbit", "future"]},
-    }
-    fake.on_frame = lambda conn, f: conn.send(
-        {"type": "response", "id": f["id"], "body": {"kind": "bot_settings", "settings": form}}
-    )
+    body = json.loads((Path(__file__).parents[2] / "testing/contacts/settings-unknown.json").read_text())
+    fake.on_frame = lambda conn, f: conn.send({"type": "response", "id": f["id"], "body": body})
     try:
         saved = await client.read_bot_settings(BOT)
+        assert not saved.atomic_description_avatar
         assert saved.avatar == botd.AvatarSetting("future", ("orbit",))
         for op in ("set_avatar", "set_id", "set_tools"):
             with pytest.raises(botd.BotdError) as error:
@@ -79,6 +75,32 @@ async def test_disposable_settings():
         await client.save_bot_settings(form, botd.BotSettingEdit("clear_description"))
         form = await client.read_bot_settings(BOT)
         assert form.description is None
+        assert form.atomic_description_avatar == (version == "132")
+        edit = botd.BotSettingEdit
+        pair = [edit("set_avatar", "orbit"), edit("set_description", "Plan the day")]
+        if form.atomic_description_avatar:
+            with pytest.raises(botd.BotdError) as error:
+                await client.save_bot_settings(form, [edit("clear_avatar"), pair[0]])
+            assert error.value.code == "invalid_config"
+            await client.save_bot_settings(form, pair)
+            clear = [edit("clear_description"), edit("clear_avatar")]
+            with pytest.raises(botd.BotdError) as error:
+                await client.save_bot_settings(form, clear)
+            assert error.value.code == "config_conflict"
+            form = await client.read_bot_settings(BOT)
+            assert (form.description, form.avatar.value) == ("Plan the day", "orbit")
+            with pytest.raises(botd.BotdError) as error:
+                await client.save_bot_settings(form, [edit("clear_avatar"), edit("set_description", "x" * 9000)])
+            assert error.value.code == "invalid_config"
+            form = await client.read_bot_settings(BOT)
+            assert (form.description, form.avatar.value) == ("Plan the day", "orbit")
+            await client.save_bot_settings(form, clear)
+            form = await client.read_bot_settings(BOT)
+            assert (form.description, form.avatar.value) == (None, None)
+        else:
+            with pytest.raises(botd.BotdError) as error:
+                await client.save_bot_settings(form, pair)
+            assert error.value.code == "invalid_config"
         if version == "127":
             assert form.avatar is None
             return
