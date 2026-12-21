@@ -103,7 +103,7 @@ case .available(let rows):
 
 On paired Swift TCP connections the [v1 contact key](./testing/contacts/saved.schema.json) contains only the verified lowercase certificate fingerprint and bot UUID. Keep the exact address separately to refresh the selection. Require a new choice if the key changes. Never persist device credentials in a contact. A socket or bridge list is transient. TypeScript, Python and Go skip TCP. Keep views on a single trusted daemon, close them on loss and discard old rows. A returned thread ID is only valid on that client.
 
-Only authorized results may supply `orbit`, `blink` or `bounce`. Render bundled artwork locally. Unknown and absent IDs fall back to no avatar (empty string in Go). Respect reduced motion. No local poster path, image bytes, URL fetch or remote editor is provided. Neither PR enforces an internal-only bot policy. Do not infer one.
+Only authorized results may supply `orbit`, `blink` or `bounce`. Render bundled artwork locally. Unknown and absent IDs fall back to no avatar (empty string in Go). Respect reduced motion. Directory responses contain no local poster paths or image bytes. The SDK never fetches images. Neither PR enforces an internal-only bot policy. Do not infer one.
 
 ### Existing shell and discovery helpers
 
@@ -112,6 +112,25 @@ The standalone `listContacts`, `sessionContacts` and related shell projections a
 ### Testing the directory
 
 Run `python3 testing/contacts/live.py /path/to/botd 124` with PostgreSQL 16 or newer on PATH and the SDK toolchains installed. Use `122` for the directory-only revision or `old` for the daemon built from the published pin. The runner creates a temporary home, opens a disposable socket, runs each SDK and closes the daemon. The [shared avatar cases](./testing/contacts/botline-avatar-cases.json) cover future identifiers and fallback without opening any files named by a server.
+
+## Editing saved bot settings
+
+Use the managed bot UUID on an authenticated operator connection. The [server field matrix](https://github.com/odonckers/botd/blob/bcdc47ec925e3992516df3d11a40046e1d06d1e5/docs/specs/wire/bot-editor.md) describes all 21 keys. This helper exposes only the description ([#127](https://github.com/odonckers/botd/pull/127)) and the optional built-in animation control ([#128](https://github.com/odonckers/botd/pull/128)). The ID stays read-only. Keep local posters and all other fields unavailable. Directory access grants no editing authority.
+
+| Client | Read | Persist one edit |
+| --- | --- | --- |
+| Swift | `try await client.readBotSettings(bot: id)` | `try await client.saveBotSettings(form, edit: .setDescription(text))` |
+| TypeScript | `await client.readBotSettings(id)` | `await client.saveBotSettings(form, {op: "set_description", value: text})` |
+| Python | `await client.read_bot_settings(bot_id)` | `await client.save_bot_settings(form, botd.BotSettingEdit("set_description", text))` |
+| Go | `form, err := client.ReadBotSettings(ctx, id)` | `err = client.SaveBotSettings(ctx, form, botd.BotSettingEdit{Op: "set_description", Value: &text})` |
+
+An absent description inherits the default. Empty text explicitly sets an empty description. Clear with `clear_description` or Swift `.clearDescription`. Only enable animation when the form includes the avatar control. Offer its filtered choices, preserve unfamiliar saved IDs, and use `set_avatar` with one choice or `clear_avatar` without a value (Swift `.setAvatar(.orbit)` or `.clearAvatar`).
+
+Keep only the latest form in memory on its original connection. Its opaque revision covers the whole file. Submit one explicit change. Never split a combined draft into separate saves. Acknowledgment confirms persistence only. Read back before another edit and check runtime reload separately. Discard the form on reconnect, conflict or unconfirmed outcome. Ask the operator to review a fresh read before retrying.
+
+An older daemon returns `unknown_method`. Keep the form disabled on that server. Handle `forbidden` as a refusal. Refresh after `config_conflict`, `invalid_config` or `unavailable`. No fallback to configure or automatic retry occurs.
+
+Run `python3 testing/contacts/live.py --settings /path/to/botd 128` against a matching build using the directory test prerequisites. Use `127` for description only and `old` for the published pin. All writes target a fresh disposable home.
 
 ## Releases
 

@@ -1,3 +1,4 @@
+import { operation, settingsSnapshot, type BotSettingEdit, type BotSettings } from "./settings.ts";
 import { directoryRequest, directoryRows, type DirectoryContact } from "./directory.ts";
 import { spawn } from "node:child_process";
 import { commandId } from "./ids.ts";
@@ -192,6 +193,55 @@ export class Client {
   /** Follows the shell: projects, thread summaries, bots, tasks and the decision queue. */
   shell(): View<ShellSnapshot> {
     return this.#subscribe(shellMirror);
+  }
+
+  #settings = new WeakMap<BotSettings, { session: object; revision: string }>();
+
+  async #settingsRequest(request: object, session: object | undefined): Promise<unknown> {
+    const live = this.#live;
+    if (!live) throw new BotdError("not_connected", "No active daemon.");
+    if (live.hello.role !== "operator") throw new BotdError("forbidden", "Operator required.");
+    if (live !== session) throw new BotdError("config_conflict", "Read the settings again.");
+    let raw: unknown;
+    try {
+      raw = await this.#call(request as RequestBody);
+    } catch (error) {
+      const code = error instanceof BotdError ? error.code : "";
+      const known = [
+        "unknown_method",
+        "config_conflict",
+        "invalid_config",
+        "forbidden",
+        "unavailable",
+        "unauthenticated",
+        "malformed",
+        "not_found",
+        "too_large",
+      ];
+      throw new BotdError(known.includes(code) ? code : "unavailable", "Could not confirm bot settings.");
+    }
+    if (this.#live !== live) throw new BotdError("unavailable", "Connection changed.");
+    return raw;
+  }
+
+  /** Read a managed bot. Older servers throw unknown_method. */
+  async readBotSettings(bot: string): Promise<BotSettings> {
+    const session = this.#live;
+    const raw = await this.#settingsRequest({ method: "read_bot_settings", bot }, session);
+    const { form, revision } = settingsSnapshot(raw, bot);
+    this.#settings.set(form, { session: session!, revision });
+    return form;
+  }
+
+  /** Confirm one persisted edit. Read again before editing further. */
+  async saveBotSettings(form: BotSettings, edit: BotSettingEdit): Promise<void> {
+    const slot = this.#settings.get(form);
+    const answer = await this.#settingsRequest(
+      { method: "save_bot_settings", bot: form.bot, expected_revision: slot?.revision, edits: [operation(form, edit)] },
+      slot?.session,
+    );
+    if (!answer || typeof answer !== "object" || !("kind" in answer) || answer.kind !== "bot_settings_saved")
+      throw new BotdError("malformed", "Invalid bot settings response.");
   }
 
   #directoryRows = new WeakSet<DirectoryContact>();

@@ -16,7 +16,7 @@ export class FakeServer {
   readonly conns: FakeConn[] = [];
   logId = "0190a000-0000-7000-8000-000000000000";
   highWater: number | null = null;
-  role: "operator" | "observer" = "operator";
+  role: "operator" | "observer" | "agent" = "operator";
   heartbeatMs = 10_000;
   /** Called with each frame after the hello. */
   onFrame: (conn: FakeConn, frame: ClientFrame) => void = () => {};
