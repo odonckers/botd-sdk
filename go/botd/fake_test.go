@@ -26,6 +26,7 @@ type fakeServer struct {
 	mu          sync.Mutex
 	conns       []*fakeConn
 	logID       string
+	role        string
 	highWater   any
 	heartbeatMs int64
 	// onFrame is called with each frame after the hello.
@@ -64,7 +65,7 @@ func startFake(t *testing.T) *fakeServer {
 	}
 	f := &fakeServer{
 		t: t, dir: dir, path: path, ln: ln,
-		logID:       "0190a000-0000-7000-8000-000000000000",
+		role: "operator", logID: "0190a000-0000-7000-8000-000000000000",
 		heartbeatMs: 10_000,
 		onFrame:     func(*fakeConn, protocol.ClientFrame) {},
 		arrived:     make(chan struct{}),
@@ -110,7 +111,7 @@ func (f *fakeServer) serve(c *fakeConn) {
 			f.conns = append(f.conns, c)
 			hello := map[string]any{
 				"type": "hello", "protocol": 1, "server": "fake", "log_id": f.logID,
-				"high_water": f.highWater, "role": "operator", "heartbeat_ms": f.heartbeatMs,
+				"high_water": f.highWater, "role": f.role, "heartbeat_ms": f.heartbeatMs,
 			}
 			close(f.arrived)
 			f.arrived = make(chan struct{})

@@ -271,10 +271,22 @@ final class BotdTests: XCTestCase {
         let thread = try await newThread(client, in: project)
         let seen = try await within { try await shell.until { s, _ in s.threads.contains { $0.id == thread } } }
         XCTAssertTrue(seen.projects.contains { $0.id == project })
-        XCTAssertNotNil(seen.bots, "botd lists its bots")
+        let chief = try XCTUnwrap(seen.bots?.first { $0.name == "chief" })
+        let current = await client.hello
+        let hello = try XCTUnwrap(current)
+        let rows = sessionContacts(server: hello.server, shell: seen, sync: shell.sync, role: hello.role)
+        let match = try XCTUnwrap(rows.first { $0.address == "chief@" + hello.server })
+        XCTAssertNil(match.key)
+        XCTAssertEqual(match.bot, chief.id)
+        let standing = try XCTUnwrap(match.standingThread)
+        let view = await client.thread(standing)
+        let opened = try await within { try await view.until { _, v in v.sync == .live } }
+        XCTAssertEqual(opened.stream.thread?.id, chief.standingThread)
         server.stop()
         _ = try await within { try await shell.until { _, v in v.sync == .stale } }
         XCTAssertNotNil(shell.value, "a stale view keeps its value")
+        let stale = sessionContacts(server: hello.server, shell: shell.value, sync: shell.sync, role: hello.role)
+        XCTAssertTrue(stale.isEmpty)
         await client.close()
     }
 
@@ -338,6 +350,19 @@ final class BotdTests: XCTestCase {
             let client = try await Client.connect(credentials)
             let shell = await client.shell()
             _ = try await within { try await shell.until { _, v in v.sync == .live } }
+            let current = await client.hello
+            let hello = try XCTUnwrap(current)
+            if case .available(let rows) = try await client.contactDirectory(address: "chief@" + hello.server) {
+                let row = try XCTUnwrap(rows.first)
+                XCTAssertEqual(row.key?.fingerprint, credentials.fingerprint)
+                XCTAssertEqual(row.role, .observer)
+                do {
+                    _ = try await client.contactThread(row)
+                    XCTFail("Observer received a send target")
+                } catch let error as BotdError {
+                    XCTAssertEqual(error.code, .forbidden)
+                }
+            }
             _ = try await client.describeServer()
             do {
                 _ = try await client.sendMessage("hi", to: .v7())

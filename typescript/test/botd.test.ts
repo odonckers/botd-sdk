@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
-import { commandId, connect, type Client, type ThreadState } from "../src/index.ts";
+import { commandId, connect, sessionContacts, type Client, type ThreadState } from "../src/index.ts";
 
 const BOTD = process.env.BOTD_BIN;
 const BOT = process.env.BOT_BIN;
@@ -295,4 +295,26 @@ test("views go stale when botd stops, and come back live when it starts again", 
   const after = await transcript.until(settled(turn2));
   assert.equal(after.stream.thread?.turns.length, 2);
   client.close();
+});
+
+test("resolve chief from the live shell", { skip }, async () => {
+  const client = await local();
+  try {
+    const shell = client.shell();
+    const now = await shell.until(
+      (s, v) => v.sync === "live" && !!s.bots?.some((b) => b.name === "chief" && b.standing_thread),
+    );
+    const hello = client.hello!;
+    const rows = sessionContacts(hello.server, now, shell.sync, hello.role);
+    const match = rows.find((row) => row.address === "chief@" + hello.server);
+    assert.equal(match?.key, undefined);
+    assert.ok(match?.standingThread);
+    const expected = now.bots!.find((b) => b.name === "chief")!;
+    assert.equal(match.bot, expected.id);
+    const view = client.thread(match.standingThread);
+    const opened = await view.until((_, v) => v.sync === "live");
+    assert.equal(opened.stream.thread?.id, expected.standing_thread);
+  } finally {
+    client.close();
+  }
 });

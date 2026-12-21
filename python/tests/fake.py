@@ -33,6 +33,7 @@ class FakeServer:
         self.dir = tempfile.mkdtemp(prefix="botd-sdk-fake-")
         self.path = str(Path(self.dir) / "s.sock")
         self.conns: list[FakeConn] = []
+        self.role = "operator"
         self.log_id = "0190a000-0000-7000-8000-000000000000"
         self.high_water: int | None = None
         self.heartbeat_ms = 10_000
@@ -62,7 +63,7 @@ class FakeServer:
                                 "server": "fake",
                                 "log_id": self.log_id,
                                 "high_water": self.high_water,
-                                "role": "operator",
+                                "role": self.role,
                                 "heartbeat_ms": self.heartbeat_ms,
                             }
                         )

@@ -63,6 +63,12 @@ public actor Client {
     private let name: String
 
     private var live: Live?
+    private let contactPin: String?
+    private var contactSession = UUID()
+    var directorySession: (id: UUID, pin: String?, hello: Wire.ServerHello)? {
+        guard let live else { return nil }
+        return (contactSession, contactPin, live.hello)
+    }
     private var lives: UInt64 = 0
     public private(set) var status: Status = .connecting
     private var logID: Wire.LogId?
@@ -77,7 +83,8 @@ public actor Client {
     private var statusStreams: [UUID: AsyncStream<Status>.Continuation] = [:]
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-    init(name: String, token: Wire.DeviceToken?, dial: @escaping Dial) {
+    init(name: String, token: Wire.DeviceToken?, contactPin: String? = nil, dial: @escaping Dial) {
+        self.contactPin = contactPin
         self.name = name
         self.token = token
         self.dial = dial
@@ -116,7 +123,7 @@ public actor Client {
             guard let pinned = Data(hex: credentials.fingerprint), pinned.count == 32 else {
                 throw BotdError(.invalidURI, "The credentials hold no certificate fingerprint.")
             }
-            let client = Client(name: name, token: credentials.token) {
+            let client = Client(name: name, token: credentials.token, contactPin: pinned.hex) {
                 try await TLSLink.open(host: credentials.host, port: credentials.port, pin: .fingerprint(pinned)).0
             }
             try await client.start()
@@ -459,6 +466,7 @@ public actor Client {
     }
 
     private func attach(_ newLive: Live) {
+        contactSession = UUID()
         var live = newLive
         let hello = live.hello
         // State from another log, or from past this log's end, is not this server's.

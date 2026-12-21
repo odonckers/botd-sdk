@@ -251,3 +251,23 @@ async def test_views_go_stale_when_botd_stops_and_come_back_live(server):
     after = await transcript.until(settled(turn2))
     assert len(after.thread["turns"]) == 2
     client.close()
+
+
+async def test_resolve_chief_from_the_live_shell(server):
+    client = await local(server)
+    try:
+        shell = client.shell()
+        now = await shell.until(
+            lambda s: any(b["name"] == "chief" and b.get("standing_thread") for b in s.get("bots", [])), live=True
+        )
+        hello = client.hello
+        rows = botd.session_contacts(hello["server"], now, shell.sync, hello["role"])
+        match = next(row for row in rows if row.address == "chief@" + hello["server"])
+        assert match.key is None
+        expected = next(b for b in now["bots"] if b["name"] == "chief")
+        assert match.bot == expected["id"]
+        assert match.standing_thread
+        opened = await client.thread(match.standing_thread).until(lambda _: True, live=True)
+        assert opened.thread["id"] == expected["standing_thread"]
+    finally:
+        client.close()
