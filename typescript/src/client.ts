@@ -1,3 +1,4 @@
+import { directoryRequest, directoryRows, type DirectoryContact } from "./directory.ts";
 import { spawn } from "node:child_process";
 import { commandId } from "./ids.ts";
 import { dial, defaultSocketPath, pickHost, readHosts, type Link, type Route } from "./routes.ts";
@@ -191,6 +192,59 @@ export class Client {
   /** Follows the shell: projects, thread summaries, bots, tasks and the decision queue. */
   shell(): View<ShellSnapshot> {
     return this.#subscribe(shellMirror);
+  }
+
+  #directoryRows = new WeakSet<DirectoryContact>();
+
+  /** Public list or exact lookup. Undefined means unsupported. Empty means no match. */
+  async contactDirectory(address?: string): Promise<DirectoryContact[] | undefined> {
+    const live = this.#live;
+    if (!live) throw new BotdError("not_connected", "No active daemon.");
+    const { server, role } = live.hello;
+    if (role !== "operator" && role !== "observer") throw new BotdError("forbidden", "This role cannot read contacts.");
+    const request = directoryRequest(server, address);
+    if (!request) return [];
+    let raw: unknown;
+    try {
+      // Forward-compatible request while the published schema predates the directory.
+      raw = await this.#call(request as unknown as RequestBody);
+    } catch (error) {
+      if (this.#live === live && error instanceof BotdError && error.code === "unknown_method") return;
+      throw error;
+    }
+    if (this.#live !== live) throw new BotdError("unavailable", "Connection changed.");
+    const rows = directoryRows(raw, server, role, address);
+    for (const row of rows) this.#directoryRows.add(row);
+    return rows;
+  }
+
+  async #currentContact(contact: DirectoryContact): Promise<string> {
+    const unavailable = new BotdError("unavailable", "Refresh the contact before continuing.");
+    if (!this.#live || !this.#directoryRows.has(contact) || !contact.standingThread) throw unavailable;
+    const row = (await this.contactDirectory(contact.address))?.[0];
+    if (
+      !this.#directoryRows.has(contact) ||
+      row?.bot !== contact.bot ||
+      row.role !== contact.role ||
+      row.standingThread !== contact.standingThread
+    )
+      throw unavailable;
+    return row.standingThread;
+  }
+
+  /** Recheck an operator's selection before sending on this connection. */
+  async contactThread(contact: DirectoryContact): Promise<string> {
+    if (contact.role !== "operator") throw new BotdError("forbidden", "An observer cannot send.");
+    const id = await this.#currentContact(contact);
+    if (!this.#live || !this.#directoryRows.has(contact)) throw new BotdError("unavailable", "Connection changed.");
+    return id;
+  }
+
+  /** Recheck the selection and subscribe. Wait for the view to become live. */
+  async subscribeContact(contact: DirectoryContact): Promise<View<ThreadState>> {
+    const id = await this.#currentContact(contact);
+    if (!this.#live || !this.#directoryRows.has(contact)) throw new BotdError("unavailable", "Connection changed.");
+    return this.thread(id);
   }
 
   /** Follows one thread: its latest turns, then every event, with streaming text. */
@@ -404,6 +458,7 @@ export class Client {
 
   #attach(live: Live): void {
     const { hello } = live;
+    this.#directoryRows = new WeakSet();
     this.#live = live;
     // State from another log, or from past this log's end, is not this server's.
     for (const sub of this.#subs) {

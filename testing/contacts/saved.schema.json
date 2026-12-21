@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bot contact key v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["fingerprint", "bot"],
+  "properties": {
+    "fingerprint": {"type":"string", "pattern":"^[0-9a-f]{64}$", "maxLength":64},
+    "bot": {"type":"string", "pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "maxLength":36}
+  }
+}

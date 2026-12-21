@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "server": "home",
+  "fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+  "builtins": [
+    "orbit",
+    "blink",
+    "bounce"
+  ],
+  "local_only": {
+    "media_type": "image/png",
+    "bytes_max": 262144,
+    "width_max": 512,
+    "height_max": 512,
+    "frames": 1,
+    "links": false,
+    "network": false,
+    "on_failure": "initials"
+  },
+  "cases": [
+    {
+      "request": {
+        "method": "list_contacts"
+      },
+      "response": {
+        "kind": "contacts",
+        "entries": [
+          {
+            "id": "00000000-0000-4000-8000-000000000007",
+            "name": "chief",
+            "standing_thread": "00000000-0000-4000-8000-000000000017",
+            "avatar": "orbit"
+          }
+        ]
+      },
+      "case": "public",
+      "reduced_motion": false,
+      "expected_without_poster": "orbit"
+    },
+    {
+      "request": {
+        "method": "resolve_contact",
+        "address": "hidden@home"
+      },
+      "response": {
+        "kind": "contacts",
+        "entries": [
+          {
+            "id": "00000000-0000-4000-8000-000000000008",
+            "name": "hidden",
+            "standing_thread": "00000000-0000-4000-8000-000000000018",
+            "avatar": "blink"
+          }
+        ]
+      },
+      "case": "private_exact",
+      "reduced_motion": false,
+      "expected_without_poster": "blink"
+    },
+    {
+      "request": {
+        "method": "resolve_contact",
+        "address": "hid@home"
+      },
+      "response": {
+        "kind": "contacts",
+        "entries": []
+      },
+      "case": "private_partial",
+      "reduced_motion": false,
+      "expected_without_poster": "unavailable"
+    },
+    {
+      "request": {
+        "method": "resolve_contact",
+        "address": "hidden@office"
+      },
+      "response": {
+        "kind": "contacts",
+        "entries": []
+      },
+      "case": "wrong_host",
+      "reduced_motion": false,
+      "expected_without_poster": "unavailable"
+    },
+    {
+      "request": {
+        "method": "resolve_contact",
+        "address": "chief@home"
+      },
+      "response": {
+        "kind": "contacts",
+        "entries": [
+          {
+            "id": "00000000-0000-4000-8000-000000000007",
+            "name": "chief",
+            "standing_thread": "00000000-0000-4000-8000-000000000017"
+          }
+        ]
+      },
+      "case": "missing_icon",
+      "reduced_motion": false,
+      "expected_without_poster": "initials"
+    },
+    {
+      "request": {
+        "method": "resolve_contact",
+        "address": "chief@home"
+      },
+      "response": {
+        "kind": "contacts",
+        "entries": [
+          {
+            "id": "00000000-0000-4000-8000-000000000007",
+            "name": "chief",
+            "standing_thread": "00000000-0000-4000-8000-000000000017",
+            "avatar": "future"
+          }
+        ]
+      },
+      "case": "unknown_icon",
+      "reduced_motion": false,
+      "expected_without_poster": "initials"
+    },
+    {
+      "request": {
+        "method": "resolve_contact",
+        "address": "chief@home"
+      },
+      "response": {
+        "kind": "contacts",
+        "entries": [
+          {
+            "id": "00000000-0000-4000-8000-000000000007",
+            "name": "chief",
+            "standing_thread": "00000000-0000-4000-8000-000000000017",
+            "avatar": "bounce"
+          }
+        ]
+      },
+      "case": "updated_same_key",
+      "reduced_motion": false,
+      "expected_without_poster": "bounce"
+    },
+    {
+      "request": {
+        "method": "resolve_contact",
+        "address": "chief@home"
+      },
+      "response": {
+        "kind": "contacts",
+        "entries": [
+          {
+            "id": "00000000-0000-4000-8000-000000000007",
+            "name": "chief",
+            "standing_thread": "00000000-0000-4000-8000-000000000017",
+            "avatar": "orbit"
+          }
+        ]
+      },
+      "case": "reduced_motion",
+      "reduced_motion": true,
+      "expected_without_poster": "initials"
+    }
+  ]
+}

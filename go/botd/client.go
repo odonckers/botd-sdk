@@ -123,6 +123,7 @@ type pending struct {
 }
 
 type reply struct {
+	raw  json.RawMessage
 	body protocol.ResponseBody
 	err  error
 }
@@ -227,7 +228,11 @@ func (c *Client) Shell() *View[protocol.ShellSnapshot] {
 // Thread follows one thread: its latest turns, then every event, with
 // streaming text.
 func (c *Client) Thread(id protocol.ThreadId) *View[ThreadState] {
-	return subscribe(c, mirror[ThreadState]{
+	return subscribe(c, threadMirror(id))
+}
+
+func threadMirror(id protocol.ThreadId) mirror[ThreadState] {
+	return mirror[ThreadState]{
 		target:  protocol.Target{Kind: "thread", Thread: id},
 		resumes: true,
 		snapshot: func(b protocol.SnapshotBody) (ThreadState, bool) {
@@ -250,7 +255,7 @@ func (c *Client) Thread(id protocol.ThreadId) *View[ThreadState] {
 			})
 		},
 		delta: ApplyDelta,
-	})
+	}
 }
 
 // Request sends a request and returns its answer. A refusal is an *Error
@@ -395,6 +400,10 @@ type sub struct {
 }
 
 func subscribe[T any](c *Client, m mirror[T]) *View[T] {
+	return subscribeOn(c, m, nil)
+}
+
+func subscribeOn[T any](c *Client, m mirror[T], session <-chan struct{}) *View[T] {
 	s := &sub{target: m.target, resumes: m.resumes, streams: m.delta != nil}
 	view := newView[T](func() {
 		c.mu.Lock()
@@ -457,6 +466,9 @@ func subscribe[T any](c *Client, m mirror[T]) *View[T] {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if session != nil && (c.live == nil || c.live.done != session) {
+		return nil
+	}
 	if c.closed {
 		view.set(func(n *Snapshot[T]) { n.Sync, n.Err = Failed, "The client is closed." })
 		return view
@@ -563,7 +575,7 @@ func (c *Client) receive(frame protocol.ServerFrame) {
 			return
 		}
 		if p.reply != nil {
-			p.reply <- reply{body: body}
+			p.reply <- reply{body: body, raw: frame.Body}
 		}
 		// A resumed subscription gets no snapshot: it is live as it stands.
 		if ok && current(p) && body.Kind == "subscribed" && body.Resumed != nil && *body.Resumed {

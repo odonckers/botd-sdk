@@ -56,7 +56,7 @@ func readFrame(r io.Reader) ([]byte, error) {
 	return body, nil
 }
 
-func encodeFrame(frame protocol.ClientFrame) ([]byte, error) {
+func encodeFrame(frame any) ([]byte, error) {
 	body, err := json.Marshal(frame)
 	if err != nil {
 		return nil, err

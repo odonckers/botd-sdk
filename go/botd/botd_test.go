@@ -466,3 +466,32 @@ func TestBotdViewsGoStaleWhenBotdStopsAndComeBackLive(t *testing.T) {
 		t.Fatalf("%d turns", n)
 	}
 }
+
+func TestBotdResolveChiefFromTheLiveShell(t *testing.T) {
+	needBotd(t)
+	c := local(t)
+	shell := c.Shell()
+	now, err := shell.Until(testContext(t), func(s Snapshot[protocol.ShellSnapshot]) bool {
+		return s.Sync == Live && slices.ContainsFunc(s.Value.Bots, func(b protocol.BotSummary) bool { return b.Name == "chief" && b.StandingThread != "" })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := c.Hello()
+	rows := SessionContacts(hello.Server, &now, shell.Get().Sync, hello.Role)
+	for _, match := range rows {
+		if match.Address == "chief@"+hello.Server {
+			if match.Key != nil || match.StandingThread == "" || !slices.ContainsFunc(now.Bots, func(b protocol.BotSummary) bool {
+				return b.Name == "chief" && b.ID == match.Bot && b.StandingThread == match.StandingThread
+			}) {
+				t.Fatal("chief did not resolve")
+			}
+			opened, err := c.Thread(match.StandingThread).Until(testContext(t), func(s Snapshot[ThreadState]) bool { return s.Sync == Live })
+			if err != nil || opened.Stream.Thread == nil || opened.Stream.Thread.ID != match.StandingThread {
+				t.Fatalf("open chief: %v", err)
+			}
+			return
+		}
+	}
+	t.Fatal("missing chief")
+}

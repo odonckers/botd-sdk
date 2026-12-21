@@ -73,6 +73,7 @@ final class FakeServer: @unchecked Sendable {
     private let lock = NSLock()
     private var conns: [FakeConn] = []
     var logID = "0190a000-0000-7000-8000-000000000000"
+    var role = "operator"
     var highWater: Int64?
     var heartbeatMs: Int64 = 10000
     /// When set, the hello is answered with this error, as a refused token is.
@@ -103,7 +104,7 @@ final class FakeServer: @unchecked Sendable {
                             return
                         }
                         let high = lock.locked { highWater }.map { #","high_water":\#($0)"# } ?? ""
-                        conn.send(#"{"type":"hello","protocol":1,"server":"fake","log_id":"\#(logID)"\#(high),"role":"operator","heartbeat_ms":\#(heartbeatMs)}"#)
+                        conn.send(#"{"type":"hello","protocol":1,"server":"fake","log_id":"\#(logID)"\#(high),"role":"\#(role)","heartbeat_ms":\#(heartbeatMs)}"#)
                         lock.locked { conns.append(conn) }
                         continue
                     }

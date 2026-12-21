@@ -356,24 +356,34 @@ func (c *Client) queue(data []byte) {
 }
 
 func (c *Client) call(ctx context.Context, body protocol.RequestBody) (protocol.ResponseBody, error) {
+	r, err := c.exchange(ctx, body, nil)
+	return r.body, err
+}
+
+// exchange keeps the original reply for methods newer than the generated schema.
+func (c *Client) exchange(ctx context.Context, body any, session <-chan struct{}) (reply, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return protocol.ResponseBody{}, errorf("not_connected", "The client is closed.")
+		return reply{}, errorf("not_connected", "The client is closed.")
 	}
 	if c.live == nil {
 		c.mu.Unlock()
-		return protocol.ResponseBody{}, errorf("not_connected", "Not connected to botd, so nothing was sent.")
+		return reply{}, errorf("not_connected", "Not connected to botd, so nothing was sent.")
 	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return protocol.ResponseBody{}, err
+		return reply{}, err
 	}
 	id := c.nextCall
-	data, err := encodeFrame(protocol.ClientFrame{Type: "request", ID: &id, Body: &body})
+	if session != nil && session != c.live.done {
+		c.mu.Unlock()
+		return reply{}, errorf("unavailable", "Connection changed.")
+	}
+	data, err := encodeFrame(map[string]any{"type": "request", "id": id, "body": body})
 	if err != nil {
 		c.mu.Unlock()
-		return protocol.ResponseBody{}, err
+		return reply{}, err
 	}
 	c.nextCall++
 	answer := make(chan reply, 1)
@@ -382,12 +392,12 @@ func (c *Client) call(ctx context.Context, body protocol.RequestBody) (protocol.
 	c.mu.Unlock()
 	select {
 	case r := <-answer:
-		return r.body, r.err
+		return r, r.err
 	case <-ctx.Done():
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
 		// Sent, so botd may have run it.
-		return protocol.ResponseBody{}, errorf("outcome_unknown", "Stopped waiting for botd's answer: %v", ctx.Err())
+		return reply{}, errorf("outcome_unknown", "Stopped waiting for botd's answer: %v", ctx.Err())
 	}
 }

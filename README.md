@@ -46,14 +46,18 @@ let credentials = try await Client.pair(PairingURI(scanned), deviceName: "Owen's
 // Every launch: connect with them. The client reconnects on its own.
 let client = try await Client.connect(credentials)
 
-// The shell: bots, projects, threads, tasks and the decision queue.
+// A paired shell may omit management inventory.
 let shell = await client.shell()
 let now = try await shell.until { _, state in state.sync == .live }
-for bot in now.bots ?? [] { print(bot.name) }
+for project in now.projects { print(project.title) }
 
 // Talk to a bot on its standing thread, and stream the reply.
-guard let thread = now.bots?.first(where: { $0.name == "chief" })?.standingThread else { return }
-let view = await client.thread(thread)
+guard let server = await client.hello?.server,
+      case .available(let rows) = try await client.contactDirectory(address: "chief@" + server),
+      let chief = rows.first else { return }
+let view = try await client.subscribeContact(chief)
+_ = try await view.until { _, state in state.sync == .live }
+let thread = try await client.contactThread(chief)
 let sent = try await client.sendMessage("What is left in the budget this month?", to: thread)
 for await state in view.updates {
     guard let value = state.value else { continue }
@@ -69,6 +73,45 @@ for await state in view.updates {
 - **Roles.** A device paired with an observer code reads and subscribes, and every write is refused with `forbidden`. Pair a child's tablet that way.
 
 It needs iOS 15 or macOS 12, and links nothing but Apple's frameworks. On Linux it builds with [swift-crypto](https://github.com/apple/swift-crypto) and has no TCP transport.
+
+## Authenticated bot directory
+
+The directory requests depend on [botd #122](https://github.com/odonckers/botd/pull/122). [#123](https://github.com/odonckers/botd/pull/123) adds optional avatar identifiers. These adapters use wire version 1 without changing the published schema pin. They do not require the newer server for ordinary SDK use.
+
+Call the directory on an authenticated client with no address for the public list. Search only those rows. An exact `name@server` lookup may also return a private bot. The server part comes from the authenticated hello. Public listing is opt-in. A private bot stays out of search. Neither an address nor an avatar grants access.
+
+| SDK | Public list | Exact lookup | Unsupported | Open for reading | Recheck before sending |
+| --- | --- | --- | --- | --- | --- |
+| Swift | `contactDirectory()` | `contactDirectory(address: address)` | `.unsupported` | `subscribeContact(row)` | `contactThread(row)` |
+| TypeScript | `contactDirectory()` | `contactDirectory(address)` | `undefined` | `subscribeContact(row)` | `contactThread(row)` |
+| Python | `contact_directory()` | `contact_directory(address)` | `None` | `subscribe_contact(row)` | `contact_thread(row)` |
+| Go | `ContactDirectory(ctx, nil)` | `ContactDirectory(ctx, &address)` | `IsCode(err, "unknown_method")` | `SubscribeContact(ctx, row)` | `ContactThread(ctx, row)` |
+
+A supported empty list is a successful answer. On unsupported, show the directory as unavailable. Never substitute the management shell, remembered addresses, or recent chats. Propagate refusals. Refresh on picker open, disconnect and configuration changes. An observer may read. Only an operator can request a send target. Both operations resolve the exact address again and require the same live session, bot ID, role and existing standing thread. The daemon still authorizes every command.
+
+```swift
+switch try await client.contactDirectory(address: address) {
+case .unsupported:
+    return // Show directory unavailable.
+case .available(let rows):
+    guard let row = rows.first, row.key == savedKey, row.standingThread != nil else { return }
+    let view = try await client.subscribeContact(row)
+    _ = try await view.until { _, state in state.sync == .live }
+    // Before a user-initiated send, call client.contactThread(row) again.
+}
+```
+
+On paired Swift TCP connections the [v1 contact key](./testing/contacts/saved.schema.json) contains only the verified lowercase certificate fingerprint and bot UUID. Keep the exact address separately to refresh the selection. Require a new choice if the key changes. Never persist device credentials in a contact. A socket or bridge list is transient. TypeScript, Python and Go skip TCP. Keep views on a single trusted daemon, close them on loss and discard old rows. A returned thread ID is only valid on that client.
+
+Only authorized results may supply `orbit`, `blink` or `bounce`. Render bundled artwork locally. Unknown and absent IDs fall back to no avatar (empty string in Go). Respect reduced motion. No local poster path, image bytes, URL fetch or remote editor is provided. Neither PR enforces an internal-only bot policy. Do not infer one.
+
+### Existing shell and discovery helpers
+
+The standalone `listContacts`, `sessionContacts` and related shell projections are for administrative inventory only. They never supply the authenticated directory. The offline discovery decoder accepts opted-in private offer bytes and current Unix milliseconds. It checks version, DNS endpoint, size and expiry within 120 seconds. It never connects, pairs or publishes. Start with configured routes, known Tailscale DNS or a Swift pairing QR.
+
+### Testing the directory
+
+Run `python3 testing/contacts/live.py /path/to/botd 123` with PostgreSQL 16 or newer on PATH and the SDK toolchains installed. Use `122` for the directory-only revision or `old` for the daemon built from the published pin. The runner creates a temporary home, opens a disposable socket, runs each SDK and closes the daemon. The [shared avatar cases](./testing/contacts/botline-avatar-cases.json) cover future identifiers and fallback without opening any files named by a server.
 
 ## Releases
 

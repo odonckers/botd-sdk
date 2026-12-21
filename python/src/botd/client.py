@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Self
 
+from .directory import DirectoryContact, directory_request, directory_rows
 from .ids import command_id
 from .routes import Link, Route, bridge_error, default_socket_path, dial, pick_host, read_hosts
 from .shell import apply_shell_changes
@@ -194,6 +195,52 @@ class Client:
     def thread(self, thread: str) -> View[ThreadState]:
         """Follows one thread: its latest turns, then every event, with streaming text."""
         return self._subscribe(_thread_mirror(thread))
+
+    async def contact_directory(self, address: str | None = None) -> list[DirectoryContact] | None:
+        """Public list or one exact address. None means unsupported, an empty list means no match."""
+        live = self._live
+        if live is None:
+            raise BotdError("not_connected", "No active daemon.")
+        server, role = live.hello["server"], live.hello["role"]
+        if role not in ("operator", "observer"):
+            raise BotdError("forbidden", "This role cannot read contacts.")
+        request = directory_request(server, address)
+        if request is None:
+            return []
+        try:
+            answer = await self.request(request)
+        except BotdError as error:
+            if error.code == "unknown_method" and self._live is live:
+                return None
+            raise
+        if self._live is not live:
+            raise BotdError("unavailable", "Connection changed.")
+        return directory_rows(answer, server, role, address, self._directory_session)
+
+    async def _current_contact(self, contact: DirectoryContact) -> str:
+        unavailable = BotdError("unavailable", "Refresh the contact before continuing.")
+        if self._live is None or self._directory_session is not contact._session or not contact.standing_thread:
+            raise unavailable
+        rows = await self.contact_directory(contact.address)
+        if (
+            not rows
+            or rows[0]._session is not contact._session
+            or rows[0].bot != contact.bot
+            or rows[0].role != contact.role
+            or rows[0].standing_thread != contact.standing_thread
+        ):
+            raise unavailable
+        return contact.standing_thread
+
+    async def contact_thread(self, contact: DirectoryContact) -> str:
+        """Recheck an operator's selection before sending on this connection."""
+        if contact.role != "operator":
+            raise BotdError("forbidden", "An observer cannot send.")
+        return await self._current_contact(contact)
+
+    async def subscribe_contact(self, contact: DirectoryContact) -> View[ThreadState]:
+        """Recheck the selection and subscribe. Wait for the view to become live."""
+        return self.thread(await self._current_contact(contact))
 
     async def request(self, body: dict[str, Any]) -> dict[str, Any]:
         """Sends a request and returns its answer.
@@ -401,6 +448,7 @@ class Client:
 
     def _attach(self, live: _Live) -> None:
         hello = live.hello
+        self._directory_session = object()
         self._live = live
         # State from another log, or from past this log's end, is not this server's.
         for sub in self._subs:

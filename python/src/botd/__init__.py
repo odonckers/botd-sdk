@@ -2,6 +2,9 @@
 views of its sessions, bots and tasks, and send commands."""
 
 from .client import Client, Status, connect
+from .contacts import Contact, ContactKey, list_contacts, resolve_contact, session_contacts
+from .directory import DirectoryContact
+from .discovery import DiscoveryCandidate, discovery_candidate
 from .ids import command_id
 from .routes import Host, Route, default_config_path, default_socket_path, dial, pick_host, read_hosts
 from .shell import apply_shell_changes
@@ -14,6 +17,10 @@ __all__ = [
     "PROTOCOL",
     "BotdError",
     "Client",
+    "Contact",
+    "ContactKey",
+    "DirectoryContact",
+    "DiscoveryCandidate",
     "FrameReader",
     "Host",
     "Route",
@@ -30,8 +37,12 @@ __all__ = [
     "default_config_path",
     "default_socket_path",
     "dial",
+    "discovery_candidate",
     "encode_frame",
+    "list_contacts",
     "pick_host",
     "read_hosts",
+    "resolve_contact",
+    "session_contacts",
     "thread_from_snapshot",
 ]

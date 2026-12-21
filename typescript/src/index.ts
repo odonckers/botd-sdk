@@ -1,3 +1,6 @@
+export type { DirectoryContact } from "./directory.ts";
+export { discoveryCandidate, type DiscoveryCandidate } from "./discovery.ts";
+export { listContacts, sessionContacts, resolveContact, type Contact, type ContactKey } from "./contacts.ts";
 export { Client, connect } from "./client.ts";
 export type { Answer, Command, ConnectOptions, Request, Status } from "./client.ts";
 export { commandId } from "./ids.ts";
