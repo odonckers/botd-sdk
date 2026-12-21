@@ -1,29 +1,44 @@
 # botd-sdk
 
-Packages for building on [botd](https://github.com/odonckers/botd)'s open protocols: a client for front ends, and later a memory server, in TypeScript, Python, Go and Swift.
+Build a [front end for botd](https://botd.sh/protocols/front-end) in TypeScript, Python, Go or Swift. The clients handle the [wire protocol](https://botd.sh/specs/wire), reconnect after interruptions and keep session views up to date.
 
-It also holds [Bitloop for Swift](./bitloop): botd's agent loop, bound to Swift, so an iPhone or Mac app can chat with a model provider such as Mistral or Fireworks AI directly.
+## Watch sessions from source
 
-botd is a daemon that runs bots and sessions on top of coding agents. Anyone can write a front end for it from the [wire protocol](https://github.com/odonckers/botd/tree/main/docs/specs/wire) alone. These packages do the parts every front end repeats: framing, the hello, command ids, heartbeats, reconnecting, and folding a snapshot and its events into a view that stays right.
+With [uv](https://docs.astral.sh/uv/) and a running [botd daemon](https://botd.sh/install), run the Python example from this checkout.
 
-| Language   | Client                                     | Status        |
-| ---------- | ------------------------------------------ | ------------- |
-| TypeScript | [`@botd/client`](./typescript)             | Ready to try  |
-| Python     | [`botd`](./python)                         | Ready to try  |
-| Go         | [`github.com/odonckers/botd-sdk/go`](./go) | Ready to try  |
-| Swift      | [`BotdClient`](#swift), a SwiftPM product  | Ready to try  |
-| Rust       | `botd-client`, in botd itself              | Used by `bot` |
+```sh
+cd python
+uv run --frozen python examples/sessions.py
+```
 
-Nothing is published to a registry yet.
+The [watcher](./python/examples/sessions.py) prints each session's status and title when the view changes. It uses the default host. Pass a configured host name after `sessions.py` to select another one. Press Ctrl+C to stop.
+
+## Choose a client
+
+| Language | Client and setup |
+| --- | --- |
+| TypeScript | [`@botd/client`](./typescript) |
+| Python | [`botd`](./python) |
+| Go | [`github.com/odonckers/botd-sdk/go/botd`](./go) |
+| Swift | [`BotdClient`](#swift) in [Package.swift](./Package.swift) |
+| Rust | [`botd-client`](https://github.com/odonckers/botd/tree/main/crates/botd-client), the reference client in botd |
+
+[Bitloop for Swift](./bitloop) is a separate binding for apps that talk directly to a model provider without a daemon.
+
+## Daemon compatibility
+
+The generated types and baseline integration tests use the botd revision in [protocol/SOURCE](./protocol/SOURCE). The [directory](#authenticated-bot-directory) and [settings editor](#editing-saved-bot-settings) depend on newer server features. Check support on the connected daemon before enabling them.
+
+The unified CLI uses [`botd bridge`](https://botd.sh/commands#botd-bridge) and [`botd pair`](https://botd.sh/commands#botd-pair). At the pinned split CLI revision these are `bot bridge` and `bot pair`. Check for pairing support before using TCP on older builds.
 
 ## What every client does
 
-- **Connects by route.** It reads `[hosts]` from botd's `config.toml`, as `bot` does, so it reaches the same daemons: the local socket, or a bridge command such as `ssh nas bot bridge`, which reaches botd on another machine over SSH or Tailscale SSH. The Swift client takes an explicit local socket path or paired TLS credentials from the app.
+- **Connects by route.** TypeScript, Python and Go read `[hosts]` from botd's `config.toml` for local sockets or bridge commands such as `ssh nas botd bridge` over SSH or Tailscale SSH. The Swift client takes an explicit local socket path or paired TLS credentials from the app.
 - **Types every frame**, generated from botd's JSON Schema at the commit in [`protocol/SOURCE`](./protocol/SOURCE).
 - **Keeps live views** of the shell (projects, sessions, bots, tasks, decisions) and of one thread. A view stays readable while the connection is down and says it is stale.
 - **Sends commands once.** Each command gets a version 7 id. One whose answer was lost is sent again under the same id, and botd runs it once.
 - **Starts nothing you did not ask for.** One connection, no background process. A bridge route runs the command you wrote. Starting botd when none answers is an option, off by default.
-- **Reads only the wire.** Never botd's files, database or harnesses.
+- **Reads session data over the wire.** Clients do not open the daemon’s database or run its harnesses.
 
 ## Layout
 
@@ -36,7 +51,7 @@ Nothing is published to a registry yet.
 
 For a trusted local daemon on macOS, use `let client = try await Client.connect(socketPath: path)`. Supply an absolute Unix socket path shorter than 104 UTF-8 bytes. The client sends no device token and uses the role returned by the daemon. Local contacts have no paired fingerprint. Reconnects use the same socket path.
 
-`BotdClient` lets an iPhone or Mac app reach botd on another machine, such as a NAS on the same tailnet, over [TCP and TLS](https://github.com/odonckers/botd/blob/main/docs/specs/wire/tcp.md). The server must listen on TCP first: set `[server] listen`, such as `["100.64.0.12:7443"]`, and restart it. Then `bot pair` on the server shows a QR code of a `botd-pair://` URI, which the app reads once:
+`BotdClient` lets an iPhone or Mac app reach botd on another machine, such as a NAS on the same tailnet, over [TCP and TLS](https://botd.sh/specs/wire/tcp). The server must listen on TCP first: set `[server] listen`, such as `["100.64.0.12:7443"]`, and restart it. Then `botd pair` on the server shows a QR code of a `botd-pair://` URI, which the app reads once:
 
 ```swift
 import BotdClient
@@ -78,7 +93,7 @@ It needs iOS 15 or macOS 12, and links nothing but Apple's frameworks. On Linux 
 
 ## Authenticated bot directory
 
-The directory requests depend on [botd #122](https://github.com/odonckers/botd/pull/122). [#124](https://github.com/odonckers/botd/pull/124) adds optional avatar identifiers. These adapters use wire version 1 without changing the published schema pin. They do not require the newer server for ordinary SDK use.
+The [bot directory](https://botd.sh/specs/wire/contacts) requests depend on [botd #122](https://github.com/odonckers/botd/pull/122). [#124](https://github.com/odonckers/botd/pull/124) adds optional avatar identifiers. These adapters use wire version 1 without changing the published schema pin. They do not require the newer server for ordinary SDK use.
 
 Call the directory on an authenticated client with no address for the public list. Search only those rows. An exact `name@server` lookup may also return a private bot. The server part comes from the authenticated hello. Public listing is opt-in. A private bot stays out of search. Neither an address nor an avatar grants access.
 
@@ -117,7 +132,7 @@ Run `python3 testing/contacts/live.py /path/to/botd 124` with PostgreSQL 16 or n
 
 ## Editing saved bot settings
 
-Use the managed bot UUID on an authenticated operator connection. The [server field matrix](https://github.com/odonckers/botd/blob/b664d0f0b01cfd4b30acb4fc3c8cd35df73c803c/docs/specs/wire/bot-editor.md) describes all 21 keys. This helper exposes only the description ([#127](https://github.com/odonckers/botd/pull/127)) and the optional built-in animation control ([#128](https://github.com/odonckers/botd/pull/128)). The ID stays read-only. Keep local posters and all other fields unavailable. Directory access grants no editing authority.
+Use the managed bot UUID on an authenticated operator connection. The [editor guide](https://botd.sh/specs/wire/bot-editor) explains the current controls. The [server field matrix](https://github.com/odonckers/botd/blob/b664d0f0b01cfd4b30acb4fc3c8cd35df73c803c/docs/specs/wire/bot-editor.md) describes all 21 keys. This helper exposes only the description ([#127](https://github.com/odonckers/botd/pull/127)) and the optional built-in animation control ([#128](https://github.com/odonckers/botd/pull/128)). The ID stays read-only. Keep local posters and all other fields unavailable. Directory access grants no editing authority.
 
 | Client | Read | Persist one edit |
 | --- | --- | --- |
@@ -143,9 +158,13 @@ An older daemon returns `unknown_method`. Keep the form disabled on that server.
 
 Run `python3 testing/contacts/live.py --settings /path/to/botd 132` against a matching build using the directory test prerequisites. Use `128` for individual edits, `127` for description only and `old` for the published pin. All writes target a fresh disposable home.
 
-## Releases
+## Contributing
 
-One version covers every package. The Release workflow (`.github/workflows/release.yml`), run by hand from main and approved by the maintainer, commits the version and `CHANGELOG.md`, tags `vX.Y.Z` and `go/vX.Y.Z`, and publishes `@botd/client` to npm and `botd` to PyPI with trusted publishing.
+See [AGENTS.md](./AGENTS.md) for per-language tests and schema generation.
+
+### Releases
+
+The [release workflow](./.github/workflows/release.yml) covers package versioning and requires maintainer approval.
 
 ## License
 
