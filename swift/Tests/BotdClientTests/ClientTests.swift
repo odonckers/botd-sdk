@@ -4,6 +4,37 @@ import XCTest
 @testable import BotdClient
 
 final class ClientTests: XCTestCase {
+    #if canImport(Network)
+        func testLocalSocketRejectsInvalidPathsBeforeDialing() async throws {
+            let paths = ["", "relative.sock", "tcp://localhost:7443", "/tmp/a\0b",
+                         "/" + String(repeating: "x", count: 103),
+                         "/" + String(repeating: "é", count: 52)]
+            for path in paths {
+                do {
+                    let client = try await Client.connect(socketPath: path)
+                    await client.close()
+                    XCTFail("Accepted invalid socket path")
+                } catch let error as BotdError {
+                    XCTAssertEqual(error.code, .unreachable)
+                    XCTAssertEqual(error.message, "Expected an absolute Unix socket path under 104 bytes.")
+                }
+            }
+        }
+    #endif
+
+    func testTokenlessHelloKeepsTheServersRoleAndHasNoPin() async throws {
+        let server = FakeServer()
+        server.role = "observer"
+        let client = Client(name: "local", token: nil) { try server.dial() }
+        try await client.start()
+        let hello = try XCTUnwrap(server.hellos.first)
+        XCTAssertTrue(hello["token"] == nil || hello["token"] == .null)
+        let session = await client.directorySession
+        XCTAssertNil(session?.pin)
+        XCTAssertEqual(session?.hello.role, .observer)
+        await client.close()
+    }
+
     private func accepted(_ conn: FakeConn, _ request: JSONValue, through: Int64 = 1) {
         conn.send(#"{"type":"response","id":\#(request["id"]!.number!),"body":{"kind":"outcome","result":"accepted","events":1,"through":\#(through)}}"#)
     }

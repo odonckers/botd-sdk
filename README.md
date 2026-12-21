@@ -18,7 +18,7 @@ Nothing is published to a registry yet.
 
 ## What every client does
 
-- **Connects by route.** It reads `[hosts]` from botd's `config.toml`, as `bot` does, so it reaches the same daemons: the local socket, or a bridge command such as `ssh nas bot bridge`, which reaches botd on another machine over SSH or Tailscale SSH. The Swift client is the exception: a phone has no `config.toml`, so it pairs with botd over TCP and TLS instead.
+- **Connects by route.** It reads `[hosts]` from botd's `config.toml`, as `bot` does, so it reaches the same daemons: the local socket, or a bridge command such as `ssh nas bot bridge`, which reaches botd on another machine over SSH or Tailscale SSH. The Swift client takes an explicit local socket path or paired TLS credentials from the app.
 - **Types every frame**, generated from botd's JSON Schema at the commit in [`protocol/SOURCE`](./protocol/SOURCE).
 - **Keeps live views** of the shell (projects, sessions, bots, tasks, decisions) and of one thread. A view stays readable while the connection is down and says it is stale.
 - **Sends commands once.** Each command gets a version 7 id. One whose answer was lost is sent again under the same id, and botd runs it once.
@@ -33,6 +33,8 @@ Nothing is published to a registry yet.
 - `bitloop/`: Bitloop's bindings, a Rust crate with UniFFI, and the Swift package whose `Package.swift` sits at the root.
 
 ## Swift
+
+For a trusted local daemon on macOS, use `let client = try await Client.connect(socketPath: path)`. Supply an absolute Unix socket path shorter than 104 UTF-8 bytes. The client sends no device token and uses the role returned by the daemon. Local contacts have no paired fingerprint. Reconnects use the same socket path.
 
 `BotdClient` lets an iPhone or Mac app reach botd on another machine, such as a NAS on the same tailnet, over [TCP and TLS](https://github.com/odonckers/botd/blob/main/docs/specs/wire/tcp.md). The server must listen on TCP first: set `[server] listen`, such as `["100.64.0.12:7443"]`, and restart it. Then `bot pair` on the server shows a QR code of a `botd-pair://` URI, which the app reads once:
 
