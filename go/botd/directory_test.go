@@ -83,7 +83,7 @@ func TestDisposableDirectory(t *testing.T) {
 	}
 	host := client.Hello().Server
 	public, private := "", ""
-	if version == "123" {
+	if version == "124" {
 		public, private = "orbit", "blink"
 	}
 	if err != nil || len(rows) != 1 || rows[0].Address != "chief@"+host || rows[0].Avatar != public {

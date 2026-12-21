@@ -55,11 +55,11 @@ test("disposable directory", { skip: !process.env.CONTACT_SOCKET }, async () => 
       rows?.map((r) => r.address),
       ["chief@" + host],
     );
-    assert.equal(rows?.[0]?.avatar, version === "123" ? "orbit" : undefined);
+    assert.equal(rows?.[0]?.avatar, version === "124" ? "orbit" : undefined);
     assert.deepEqual(await client.contactDirectory("hid@" + host), []);
     const row = (await client.contactDirectory("hidden@" + host))?.[0];
     assert.ok(row);
-    assert.equal(row.avatar, version === "123" ? "blink" : undefined);
+    assert.equal(row.avatar, version === "124" ? "blink" : undefined);
     const target = await client.contactThread(row);
     const view = await client.subscribeContact(row);
     const opened = await view.until((_, v) => v.sync === "live");

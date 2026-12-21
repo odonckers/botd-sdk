@@ -64,7 +64,7 @@ def run(binary, version, languages):
                 ("hidden", "private", "blink"),
             ]:
                 text = f"instructions='fixture'\ncontact='{policy}'\n"
-                if version == "123":
+                if version == "124":
                     text += f"avatar='{avatar}'\n"
                 (bots / f"{name}.toml").write_text(text)
         socket = home / "run/botd/server.sock"
@@ -99,7 +99,7 @@ def run(binary, version, languages):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("version", choices=("old", "122", "123"))
+    parser.add_argument("version", choices=("old", "122", "124"))
     parser.add_argument("languages", nargs="*")
     options = parser.parse_args()
     run(options.binary, options.version, options.languages or COMMANDS)

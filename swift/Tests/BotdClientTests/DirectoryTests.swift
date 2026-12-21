@@ -61,14 +61,14 @@ final class DirectoryTests: XCTestCase {
         let host = try XCTUnwrap(hello?.server)
         XCTAssertEqual(rows.map(\.address), ["chief@" + host])
         XCTAssertNil(rows.first?.key)
-        XCTAssertEqual(rows.first?.avatar, version == "123" ? .orbit : nil)
+        XCTAssertEqual(rows.first?.avatar, version == "124" ? .orbit : nil)
         let partial = try await client.contactDirectory(address: "hid@" + host)
         XCTAssertEqual(partial, .available([]))
         guard case .available(let exact) = try await client.contactDirectory(address: "hidden@" + host) else {
             return XCTFail("Missing exact answer")
         }
         let row = try XCTUnwrap(exact.first)
-        XCTAssertEqual(row.avatar, version == "123" ? .blink : nil)
+        XCTAssertEqual(row.avatar, version == "124" ? .blink : nil)
         let target = try await client.contactThread(row)
         let view = try await client.subscribeContact(row)
         let opened = try await within { try await view.until { _, state in state.sync == .live } }

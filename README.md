@@ -76,7 +76,7 @@ It needs iOS 15 or macOS 12, and links nothing but Apple's frameworks. On Linux 
 
 ## Authenticated bot directory
 
-The directory requests depend on [botd #122](https://github.com/odonckers/botd/pull/122). [#123](https://github.com/odonckers/botd/pull/123) adds optional avatar identifiers. These adapters use wire version 1 without changing the published schema pin. They do not require the newer server for ordinary SDK use.
+The directory requests depend on [botd #122](https://github.com/odonckers/botd/pull/122). [#124](https://github.com/odonckers/botd/pull/124) adds optional avatar identifiers. These adapters use wire version 1 without changing the published schema pin. They do not require the newer server for ordinary SDK use.
 
 Call the directory on an authenticated client with no address for the public list. Search only those rows. An exact `name@server` lookup may also return a private bot. The server part comes from the authenticated hello. Public listing is opt-in. A private bot stays out of search. Neither an address nor an avatar grants access.
 
@@ -111,7 +111,7 @@ The standalone `listContacts`, `sessionContacts` and related shell projections a
 
 ### Testing the directory
 
-Run `python3 testing/contacts/live.py /path/to/botd 123` with PostgreSQL 16 or newer on PATH and the SDK toolchains installed. Use `122` for the directory-only revision or `old` for the daemon built from the published pin. The runner creates a temporary home, opens a disposable socket, runs each SDK and closes the daemon. The [shared avatar cases](./testing/contacts/botline-avatar-cases.json) cover future identifiers and fallback without opening any files named by a server.
+Run `python3 testing/contacts/live.py /path/to/botd 124` with PostgreSQL 16 or newer on PATH and the SDK toolchains installed. Use `122` for the directory-only revision or `old` for the daemon built from the published pin. The runner creates a temporary home, opens a disposable socket, runs each SDK and closes the daemon. The [shared avatar cases](./testing/contacts/botline-avatar-cases.json) cover future identifiers and fallback without opening any files named by a server.
 
 ## Releases
 

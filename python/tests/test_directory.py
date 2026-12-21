@@ -58,10 +58,10 @@ async def test_disposable_directory():
             return
         server = client.hello["server"]
         assert [r.address for r in rows] == ["chief@" + server]
-        assert rows[0].avatar == ("orbit" if version == "123" else None)
+        assert rows[0].avatar == ("orbit" if version == "124" else None)
         assert await client.contact_directory("hid@" + server) == []
         row = (await client.contact_directory("hidden@" + server))[0]
-        assert row.avatar == ("blink" if version == "123" else None)
+        assert row.avatar == ("blink" if version == "124" else None)
         target = await client.contact_thread(row)
         view = await client.subscribe_contact(row)
         opened = await view.until(lambda _: True, live=True)
