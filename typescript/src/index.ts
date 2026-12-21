@@ -1,3 +1,4 @@
+export type { BotSettings, BotSettingEdit } from "./settings.ts";
 export type { DirectoryContact } from "./directory.ts";
 export { discoveryCandidate, type DiscoveryCandidate } from "./discovery.ts";
 export { listContacts, sessionContacts, resolveContact, type Contact, type ContactKey } from "./contacts.ts";

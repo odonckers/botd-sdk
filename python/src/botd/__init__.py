@@ -7,6 +7,7 @@ from .directory import DirectoryContact
 from .discovery import DiscoveryCandidate, discovery_candidate
 from .ids import command_id
 from .routes import Host, Route, default_config_path, default_socket_path, dial, pick_host, read_hosts
+from .settings import AvatarSetting, BotSettingEdit, BotSettings
 from .shell import apply_shell_changes
 from .thread import Streaming, ThreadState, apply_delta, apply_thread_record, thread_from_snapshot
 from .view import Sync, View
@@ -15,6 +16,9 @@ from .wire import MAX_FRAME, PROTOCOL, BotdError, FrameReader, encode_frame
 __all__ = [
     "MAX_FRAME",
     "PROTOCOL",
+    "AvatarSetting",
+    "BotSettingEdit",
+    "BotSettings",
     "BotdError",
     "Client",
     "Contact",

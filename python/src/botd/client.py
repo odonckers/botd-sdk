@@ -13,6 +13,7 @@ from typing import Any, Self
 from .directory import DirectoryContact, directory_request, directory_rows
 from .ids import command_id
 from .routes import Link, Route, bridge_error, default_socket_path, dial, pick_host, read_hosts
+from .settings import BotSettingEdit, BotSettings, snapshot
 from .shell import apply_shell_changes
 from .thread import ThreadState, apply_delta, apply_thread_record, thread_from_snapshot
 from .view import View, guard
@@ -195,6 +196,61 @@ class Client:
     def thread(self, thread: str) -> View[ThreadState]:
         """Follows one thread: its latest turns, then every event, with streaming text."""
         return self._subscribe(_thread_mirror(thread))
+
+    async def _settings_request(self, body: dict, form: BotSettings | None = None) -> dict:
+        live = self._live
+        if live is None:
+            raise BotdError("not_connected", "No active daemon.")
+        if live.hello["role"] != "operator":
+            raise BotdError("forbidden", "Operator required.")
+        if form is not None and form._session is not self._directory_session:
+            raise BotdError("config_conflict", "Read the settings again.")
+        try:
+            answer = await self.request(body)
+        except BotdError as error:
+            known = (
+                "unknown_method",
+                "config_conflict",
+                "invalid_config",
+                "forbidden",
+                "unavailable",
+                "malformed",
+                "unauthenticated",
+                "not_found",
+                "too_large",
+            )
+            code = error.code if error.code in known else "unavailable"
+            raise BotdError(code, "Could not confirm bot settings.") from None
+        if self._live is not live:
+            raise BotdError("unavailable", "Connection changed.")
+        return answer
+
+    async def read_bot_settings(self, bot: str) -> BotSettings:
+        """Read an operator form. An older daemon raises unknown_method."""
+        answer = await self._settings_request({"method": "read_bot_settings", "bot": bot})
+        return snapshot(answer, bot, self._directory_session)
+
+    async def save_bot_settings(self, form: BotSettings, edit: BotSettingEdit | list[BotSettingEdit]) -> None:
+        """Persist one change or a supported atomic pair. Read again after every attempt, without automatic retry."""
+        edits = edit if isinstance(edit, list) else [edit]
+        if len(edits) != 1 and not (len(edits) == 2 and form.atomic_description_avatar):
+            raise BotdError("invalid_config", "Unsupported bot settings combination.")
+        if not all(isinstance(item, BotSettingEdit) for item in edits):
+            raise BotdError("invalid_config", "Invalid bot setting.")
+        operations = [item._operation(form) for item in edits]
+        if len({item["op"].split("_", 1)[1] for item in operations}) != len(edits):
+            raise BotdError("invalid_config", "Duplicate field.")
+        answer = await self._settings_request(
+            {
+                "method": "save_bot_settings",
+                "bot": form.bot,
+                "expected_revision": form._revision,
+                "edits": operations,
+            },
+            form,
+        )
+        if answer.get("kind") != "bot_settings_saved":
+            raise BotdError("malformed", "Invalid bot settings response.")
 
     async def contact_directory(self, address: str | None = None) -> list[DirectoryContact] | None:
         """Public list or one exact address. None means unsupported, an empty list means no match."""
