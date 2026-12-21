@@ -9,7 +9,7 @@
 // runs its own PostgreSQL, so it needs PostgreSQL 16 or newer on the PATH
 // and refuses to run as root.
 //
-// The tests on the local socket run anywhere; the package itself has no
+// The tests on the local socket run anywhere; on Linux the package has no
 // socket link, so they bring their own. The tests over TCP and TLS need
 // Network.framework, so they run on Apple platforms only.
 import Foundation
@@ -110,10 +110,14 @@ final class Botd: @unchecked Sendable {
 
     /// A client on the local socket, where botd ignores the token.
     func local() async throws -> Client {
+        #if canImport(Network)
+        return try await Client.connect(socketPath: socket)
+        #else
         let path = socket
         let client = Client(name: "botd-swift test", token: nil) { try UnixLink(path: path) }
         try await client.start()
         return client
+        #endif
     }
 
     func stop() {

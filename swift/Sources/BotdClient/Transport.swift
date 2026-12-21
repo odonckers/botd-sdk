@@ -28,9 +28,8 @@ let connectSeconds: TimeInterval = 10
     import Network
     import Security
 
-    /// TLS 1.3 over TCP with Network.framework, checking one thing of the
-    /// server's certificate: its fingerprint.
-    final class TLSLink: Link, @unchecked Sendable {
+    /// Network.framework byte stream for pinned TLS or a local socket.
+    final class NetworkLink: Link, @unchecked Sendable {
         private let connection: NWConnection
         private let queue: DispatchQueue
 
@@ -43,7 +42,7 @@ let connectSeconds: TimeInterval = 10
         /// certificate the server presented. Throws `certificateChanged`
         /// when the certificate is not the pinned one, before anything is
         /// sent, and `unreachable` when the server cannot be reached.
-        static func open(host: String, port: UInt16, pin: Pin) async throws -> (TLSLink, Data) {
+        static func open(host: String, port: UInt16, pin: Pin) async throws -> (NetworkLink, Data) {
             guard let nwPort = NWEndpoint.Port(rawValue: port) else {
                 throw BotdError(.unreachable, "\(port) is not a port.")
             }
@@ -74,6 +73,24 @@ let connectSeconds: TimeInterval = 10
                 host: NWEndpoint.Host(host), port: nwPort, using: NWParameters(tls: tls, tcp: tcp))
             let where_ = "\(host):\(port)"
 
+            let link = try await start(connection, queue, where_, pin: pin, seen: seen)
+            guard let fingerprint = seen.get() else {
+                connection.cancel()
+                throw BotdError(.unreachable, "botd at \(where_) presented no certificate.")
+            }
+            return (link, fingerprint)
+        }
+
+        static func local(_ path: String) async throws -> NetworkLink {
+            guard path.hasPrefix("/"), !path.utf8.contains(0), path.utf8.count < 104 else {
+                throw BotdError(.unreachable, "Expected an absolute Unix socket path under 104 bytes.")
+            }
+            let connection = NWConnection(to: .unix(path: path), using: .tcp)
+            return try await start(connection, DispatchQueue(label: "botd-client.local"), path)
+        }
+
+        private static func start(_ connection: NWConnection, _ queue: DispatchQueue, _ where_: String,
+                                  pin: Pin? = nil, seen: Seen? = nil) async throws -> NetworkLink {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let once = Once()
                 @Sendable func finish(_ result: Result<Void, Error>) {
@@ -83,7 +100,7 @@ let connectSeconds: TimeInterval = 10
                     continuation.resume(with: result)
                 }
                 @Sendable func failure(_ error: NWError?) -> BotdError {
-                    if case .fingerprint(let pinned) = pin, let fingerprint = seen.get(), fingerprint != pinned {
+                    if case .fingerprint(let pinned)? = pin, let fingerprint = seen?.get(), fingerprint != pinned {
                         return BotdError(
                             .certificateChanged,
                             "The server at \(where_) presented a certificate other than the pinned one. Nothing was sent. Pair again with a new code."
@@ -106,11 +123,7 @@ let connectSeconds: TimeInterval = 10
                     finish(.failure(BotdError(.unreachable, "botd at \(where_) did not answer in time.")))
                 }
             }
-            guard let fingerprint = seen.get() else {
-                connection.cancel()
-                throw BotdError(.unreachable, "botd at \(where_) presented no certificate.")
-            }
-            return (TLSLink(connection: connection, queue: queue), fingerprint)
+            return NetworkLink(connection: connection, queue: queue)
         }
 
         func send(_ data: Data) {

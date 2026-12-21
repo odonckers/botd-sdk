@@ -1,7 +1,6 @@
 import Foundation
 
-/// A connection to a botd server over TCP and TLS, from a device that paired
-/// with it. It reconnects with capped, jittered backoff when the link drops
+/// A connection to a botd server over a local socket or paired TLS. It reconnects with capped, jittered backoff when the link drops
 /// or goes silent, and resubscribes every open view. It stops reconnecting
 /// when the certificate changed or the server refuses the token, since only
 /// pairing again helps.
@@ -93,6 +92,13 @@ public actor Client {
     // MARK: Pairing and connecting
 
     #if canImport(Network)
+        /// Connects to a trusted local botd Unix socket. Never sends a device token.
+        public static func connect(socketPath: String, name: String = defaultName) async throws -> Client {
+            let client = Client(name: name, token: nil) { try await NetworkLink.local(socketPath) }
+            try await client.start()
+            return client
+        }
+
         /// Pairs this device with botd from a pairing URI, as `bot pair`
         /// prints it and its QR code carries, and returns the credentials to
         /// keep. It checks the server's certificate against the URI's
@@ -111,7 +117,7 @@ public actor Client {
                 guard let bytes = Data(hex: hex) else { throw BotdError(.invalidURI, "`fp` is not a fingerprint.") }
                 return .fingerprint(bytes)
             } ?? .any
-            let (link, fingerprint) = try await TLSLink.open(host: uri.host, port: uri.port, pin: pin)
+            let (link, fingerprint) = try await NetworkLink.open(host: uri.host, port: uri.port, pin: pin)
             return try await pair(uri, over: link, fingerprint: fingerprint, deviceName: deviceName, name: name)
         }
 
@@ -124,7 +130,7 @@ public actor Client {
                 throw BotdError(.invalidURI, "The credentials hold no certificate fingerprint.")
             }
             let client = Client(name: name, token: credentials.token, contactPin: pinned.hex) {
-                try await TLSLink.open(host: credentials.host, port: credentials.port, pin: .fingerprint(pinned)).0
+                try await NetworkLink.open(host: credentials.host, port: credentials.port, pin: .fingerprint(pinned)).0
             }
             try await client.start()
             return client
