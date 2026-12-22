@@ -356,6 +356,7 @@ export class Client {
         const base = Math.min(100 * 2 ** Math.min(attempt, 5), MAX_BACKOFF_MS);
         await sleep(Math.min(left, base / 2 + Math.random() * (base / 2)));
         await this.#connected(until - Date.now());
+        if (Date.now() >= until) throw unknown();
       }
     }
   }
@@ -605,7 +606,7 @@ export class Client {
 
   /** Resolves once connected, or after `ms`. */
   #connected(ms: number): Promise<void> {
-    if (this.#live) return Promise.resolve();
+    if (this.#live || ms <= 0) return Promise.resolve();
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);

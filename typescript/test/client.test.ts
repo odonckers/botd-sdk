@@ -403,3 +403,28 @@ test("a refused resubscription clears cached data even with the same role", { ti
     /Access revoked/,
   );
 });
+
+test("a reconnect after the deadline does not resend the command", { timeout: 3000 }, async (t) => {
+  const f = await fake();
+  let sends = 0;
+  f.onFrame = (conn, frame) => {
+    if (frame.type !== "request") return;
+    if (frame.body.method === "capture") {
+      sends++;
+      if (sends === 1) return conn.socket.destroy();
+    }
+    conn.send({ type: "error", id: frame.id, code: "forbidden", message: "No." });
+  };
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  t.after(() => client.close());
+  const now = Date.now;
+  client.onStatus((status) => {
+    if (status.state === "connected") t.mock.method(Date, "now", () => now() + 4000);
+  });
+  await assert.rejects(
+    client.command({ method: "capture", text: "x" }, { retryFor: 2000 }),
+    (e: unknown) => e instanceof BotdError && e.code === "outcome_unknown",
+  );
+  await assert.rejects(client.request({ method: "describe_server" }), /No\./);
+  assert.equal(sends, 1);
+});
