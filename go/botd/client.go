@@ -105,6 +105,7 @@ type Client struct {
 	status        Status
 	statusChanged chan struct{}
 	scope         *connectionScope
+	scopeExpired  chan struct{}
 	lastHello     *protocol.ServerHello
 	nextCall      protocol.CallId
 	nextWire      protocol.SubscriptionId
@@ -311,7 +312,7 @@ type CommandOptions struct {
 // the server answers unavailable, it waits for the connection and sends
 // the command again under the same id. A route, server, role or log
 // change stops retries with outcome_unknown and the original CommandID,
-// as does reaching RetryFor.
+// as does a refused reconnect or reaching RetryFor.
 func (c *Client) Command(ctx context.Context, body protocol.RequestBody, options CommandOptions) (protocol.ResponseBody, error) {
 	id := options.ID
 	if id == "" {
@@ -328,8 +329,11 @@ func (c *Client) Command(ctx context.Context, body protocol.RequestBody, options
 		return &Error{Code: "outcome_unknown", Message: "botd did not answer command " + string(id) + ". Check the outcome on the original server before retrying under the same id.", CommandID: id}
 	}
 	c.mu.Lock()
-	scope := c.scope
+	scope, expired := c.scope, c.scopeExpired
 	c.mu.Unlock()
+	if scope == nil {
+		return protocol.ResponseBody{}, errorf("not_connected", "Reconnect was refused, so nothing was sent.")
+	}
 	for attempt := 0; ; attempt++ {
 		answer, err := c.request(ctx, body, scope)
 		if err == nil {
@@ -351,10 +355,12 @@ func (c *Client) Command(ctx context.Context, body protocol.RequestBody, options
 		base := min(100*time.Millisecond<<min(attempt, 5), maxBackoff)
 		select {
 		case <-time.After(base/2 + rand.N(base/2+1)):
+		case <-expired:
+			return answer, unknown()
 		case <-ctx.Done():
 			return answer, unknown()
 		}
-		c.waitConnected(ctx)
+		c.waitConnected(ctx, expired)
 	}
 }
 

@@ -28,6 +28,7 @@ type fakeServer struct {
 	server      string
 	logID       string
 	role        string
+	refuseHello string
 	highWater   any
 	heartbeatMs int64
 	// onFrame is called with each frame after the hello.
@@ -113,6 +114,9 @@ func (f *fakeServer) serve(c *fakeConn) {
 			hello := map[string]any{
 				"type": "hello", "protocol": 1, "server": f.server, "log_id": f.logID,
 				"high_water": f.highWater, "role": f.role, "heartbeat_ms": f.heartbeatMs,
+			}
+			if f.refuseHello != "" {
+				hello = map[string]any{"type": "error", "code": f.refuseHello, "message": "Access revoked."}
 			}
 			close(f.arrived)
 			f.arrived = make(chan struct{})

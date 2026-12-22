@@ -141,6 +141,15 @@ func (c *Client) hello(ctx context.Context, l *link) (*conn, error) {
 	}, nil
 }
 
+// setScope wakes retries even if the next connection matches the old one.
+// The caller holds c.mu.
+func (c *Client) setScope(scope *connectionScope) {
+	if c.scopeExpired != nil {
+		close(c.scopeExpired)
+	}
+	c.scope, c.scopeExpired = scope, make(chan struct{})
+}
+
 // attach makes live the current connection. The caller holds c.mu.
 func (c *Client) attach(live *conn) {
 	hello := live.hello
@@ -149,7 +158,7 @@ func (c *Client) attach(live *conn) {
 	known := hello.Role == protocol.RoleOperator || hello.Role == protocol.RoleObserver || hello.Role == protocol.RoleAgent
 	changed := c.scope == nil || *c.scope != scope || !known
 	if changed {
-		c.scope = &scope
+		c.setScope(&scope)
 	}
 	var high protocol.Sequence
 	if hello.HighWater != nil {
@@ -301,6 +310,12 @@ func (c *Client) schedule() {
 				live.link.close()
 			}
 		case err != nil:
+			if IsCode(err, "forbidden") || IsCode(err, "unauthenticated") {
+				c.setScope(nil)
+				for s := range c.subs {
+					s.forget(true)
+				}
+			}
 			c.setStatus(Status{State: Disconnected, Reason: err.Error()})
 			c.schedule()
 		default:
@@ -309,8 +324,8 @@ func (c *Client) schedule() {
 	})
 }
 
-// waitConnected returns once connected, or when ctx ends.
-func (c *Client) waitConnected(ctx context.Context) {
+// waitConnected stops waiting if the command's scope expires.
+func (c *Client) waitConnected(ctx context.Context, expired <-chan struct{}) {
 	for {
 		c.mu.Lock()
 		connected, changed := c.live != nil, c.statusChanged
@@ -320,6 +335,8 @@ func (c *Client) waitConnected(ctx context.Context) {
 		}
 		select {
 		case <-changed:
+		case <-expired:
+			return
 		case <-ctx.Done():
 			return
 		}

@@ -561,3 +561,73 @@ func TestLostCommandIsNotRetriedAfterScopeChange(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusedHelloEndsCommandRetriesAndDiscardsViews(t *testing.T) {
+	for _, code := range []string{"forbidden", "unauthenticated"} {
+		t.Run(code, func(t *testing.T) {
+			f := startFake(t)
+			f.highWater = 7
+			var sent atomic.Int32
+			cursors := make(chan string, 2)
+			f.onFrame = func(c *fakeConn, frame protocol.ClientFrame) {
+				if frame.Type != "request" {
+					return
+				}
+				switch frame.Body.Method {
+				case "subscribe":
+					cursors <- string(frame.Body.After)
+					c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{"kind": "subscribed", "resumed": false}})
+					c.send(map[string]any{"type": "snapshot", "subscription": frame.Body.Subscription, "sequence": 7, "body": map[string]any{"kind": "thread", "stream": map[string]any{"id": "t", "version": 1}}})
+				case "capture":
+					sent.Add(1)
+					f.set(func(f *fakeServer) { f.refuseHello = code })
+					c.Close()
+				}
+			}
+			client := connectTo(t, f.routes()...)
+			ctx := testContext(t)
+			view := client.Thread("t")
+			if _, err := view.Reached(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			<-cursors
+			id := NewCommandID()
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.Command(ctx, protocol.RequestBody{Method: "capture", Text: "private"}, CommandOptions{ID: id})
+				result <- err
+			}()
+			for {
+				changed := client.StatusChanged()
+				if client.Status().Reason == "Access revoked." {
+					break
+				}
+				select {
+				case <-changed:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			if s := view.Get(); s.Value != nil || s.Sequence != nil {
+				t.Fatalf("view retained after refused hello: %+v", s)
+			}
+			select {
+			case err := <-result:
+				if e := wantCode(t, err, "outcome_unknown"); e.CommandID != id {
+					t.Fatalf("command id %q", e.CommandID)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("command still waiting for a connection after refusal")
+			}
+			_, err := client.Command(ctx, protocol.RequestBody{Method: "capture", Text: "new"}, CommandOptions{})
+			wantCode(t, err, "not_connected")
+			f.set(func(f *fakeServer) { f.refuseHello = "" })
+			if _, err := view.Reached(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if cursor := <-cursors; cursor != "" || sent.Load() != 1 {
+				t.Fatalf("after=%q, sent=%d", cursor, sent.Load())
+			}
+		})
+	}
+}
