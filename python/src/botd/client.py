@@ -159,6 +159,7 @@ class Client:
         self._live: _Live | None = None
         self._status = Status("connecting")
         self._log_id: str | None = None
+        self._role: str | None = None
         self._hello: dict[str, Any] | None = None
         self._next_call = 1
         self._next_wire = 1
@@ -506,12 +507,12 @@ class Client:
         hello = live.hello
         self._directory_session = object()
         self._live = live
-        # State from another log, or from past this log's end, is not this server's.
-        for sub in self._subs:
-            other_log = self._log_id is not None and self._log_id != hello["log_id"]
+        changed = self._log_id != hello["log_id"] or self._role != hello["role"]
+        for sub in list(self._subs):
             ahead = (sub.view.sequence or 0) > (hello.get("high_water") or 0)
-            if other_log or ahead:
+            if changed or ahead:
                 sub.view._set(value=None, sequence=None)
+        self._role = hello["role"]
         self._log_id = hello["log_id"]
         self._hello = hello
         live.tasks.append(asyncio.ensure_future(self._read(live)))
@@ -680,7 +681,7 @@ class Client:
             sub = self._current(pending)
             if sub:
                 sub.wire = None
-                sub.view._set(sync="failed", error=frame["message"])
+                sub.view._set(value=None, sequence=None, sync="failed", error=frame["message"])
         elif kind == "snapshot":
             sub = self._sub_of(frame["subscription"])
             if not sub:

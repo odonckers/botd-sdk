@@ -41,7 +41,7 @@ Once connected, the client stays connected: it answers heartbeats, reconnects wi
 
 `client.shell()` follows projects, sessions, bots, tasks and the decision queue. `client.thread(id)` follows one thread: its latest turns, every event after, and the text still streaming, as a `ThreadState`.
 
-A `View` has a `value`, a `sync` state (`syncing`, `live`, `stale` or `failed`) and the `sequence` it has folded. A stale view keeps its last value. Read it with `async for view in client.shell()`, `view.on_change(fn)`, or `await view.until(lambda value: ...)`. `await view.reached(outcome["through"])` waits until a command's effect is in the view. `view.close()` ends the subscription.
+A `View` has a `value`, a `sync` state (`syncing`, `live`, `stale` or `failed`) and the `sequence` it has folded. A stale view keeps its last value during a disconnect. If the server reports a different role or log on reconnect, the client clears the value and cursor before reporting a connected status and requests a fresh snapshot. A refused subscription also clears both, even when the role is unchanged. Read it with `async for view in client.shell()`, `view.on_change(fn)`, or `await view.until(lambda value: ...)`. `await view.reached(outcome["through"])` waits until a command's effect is in the view. `view.close()` ends the subscription.
 
 A view folds each event into the snapshot it started from. When an event does not follow the last one, the server asks for a resync, or an inbox or decision event arrives, the view takes a fresh snapshot.
 
