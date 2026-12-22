@@ -356,3 +356,42 @@ async def test_refused_resubscription_clears_cached_data_even_if_role_is_unchang
         assert view.sequence is None
         with pytest.raises(RuntimeError, match="Access revoked"):
             await view.until(lambda _: True)
+
+
+@pytest.mark.parametrize(("attribute", "new_value"), [("name", "other"), ("role", "observer")])
+async def test_no_command_replay_on_changed_authority(fake, attribute, new_value):
+    deliveries = []
+
+    def on_frame(conn, frame):
+        if frame["type"] != "request":
+            return
+        deliveries.append(frame["body"]["command_id"])
+        if len(deliveries) == 1:
+            setattr(fake, attribute, new_value)
+            conn.drop()
+        else:
+            conn.send({"type": "response", "id": frame["id"], "body": {"kind": "capture_stored"}})
+
+    fake.on_frame = on_frame
+    async with await botd.connect(routes=socket(fake)) as client:
+        cid = botd.command_id()
+        with pytest.raises(BotdError) as error:
+            await client.command({"method": "capture", "text": "once"}, id=cid, retry_for=2)
+        assert error.value.code == "outcome_unknown" and error.value.command_id == cid
+        assert deliveries == [cid]
+
+
+async def test_no_retry_after_route_failover_even_with_matching_hello(fake):
+    from .fake import FakeServer
+
+    backup = await FakeServer().start()
+    try:
+        fake.on_frame = lambda conn, frame: asyncio.create_task(fake.stop())
+        async with await botd.connect(routes=socket(fake) + socket(backup)) as client:
+            with pytest.raises(BotdError) as error:
+                await client.command({"method": "capture", "text": "once"}, retry_for=2)
+            assert error.value.code == "outcome_unknown"
+            assert len(backup.conns) == 1
+            assert not backup.conns[0].frames
+    finally:
+        await backup.stop()
