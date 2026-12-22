@@ -174,7 +174,12 @@ class Client:
         return self
 
     async def __aexit__(self, *_: object) -> None:
+        live = self._live
         self.close()
+        if live and live.link.process:
+            # A descendant of the bridge may still hold a pipe open.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(live.link.process.wait(), 1)
 
     @property
     def status(self) -> Status:

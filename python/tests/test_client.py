@@ -2,6 +2,7 @@
 comes back to another log."""
 
 import asyncio
+import os
 import re
 import sys
 from pathlib import Path
@@ -249,11 +250,15 @@ async def test_an_answer_to_a_replaced_subscribe_does_not_mark_the_view_live(fak
     client.close()
 
 
-async def test_a_bridge_route_uses_a_commands_standard_input_and_output(fake):
-    client = await botd.connect(routes=[{"kind": "bridge", "command": [sys.executable, BRIDGE, fake.path]}])
-    assert client.hello["server"] == "fake"
-    assert "bridge.py" in client.status.route
-    client.close()
+async def test_a_bridge_route_uses_a_commands_standard_input_and_output(fake, tmp_path):
+    pid_file = tmp_path / "bridge.pid"
+    command = [sys.executable, BRIDGE, fake.path, str(pid_file)]
+    async with await botd.connect(routes=[{"kind": "bridge", "command": command}]) as client:
+        assert client.hello["server"] == "fake"
+        assert "bridge.py" in client.status.route
+        pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 async def test_a_bridge_that_fails_says_why():

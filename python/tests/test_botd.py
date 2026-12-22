@@ -158,10 +158,9 @@ async def test_a_client_on_the_local_socket_is_an_operator(server):
 
 
 async def test_a_host_from_config_toml_reaches_botd_over_a_bridge(server):
-    client = await botd.connect(host="far", config=str(server.config))
-    assert client.hello["role"] == "operator"
-    assert "bridge.py" in client.status.route
-    client.close()
+    async with await botd.connect(host="far", config=str(server.config)) as client:
+        assert client.hello["role"] == "operator"
+        assert "bridge.py" in client.status.route
 
 
 async def test_a_thread_view_folded_from_events_matches_a_fresh_snapshot(server):

@@ -31,7 +31,7 @@ await botd.connect(routes=[{"kind": "bridge", "command": ["ssh", "nas", "botd", 
 await botd.connect(routes=[{"kind": "socket", "path": "/run/user/1000/botd/server.sock"}])
 ```
 
-A `bridge` route runs a command and uses its standard input and output as the connection, so botd on another machine is reachable over SSH or Tailscale SSH. `tcp` routes are skipped until botd listens on TCP.
+Use `async with await botd.connect(...)` to wait up to one second for the active bridge to exit during shutdown. A `bridge` route runs a command and uses its standard input and output as the connection, so botd on another machine is reachable over SSH or Tailscale SSH. The Python client skips `tcp` routes because it lacks a paired TLS transport.
 
 For older split binaries use `bot bridge` and start the daemon with bare `botd`. The client starts nothing you did not ask for. To start botd when a socket route finds none, pass the command: `botd.connect(autostart=["botd", "serve"])`.
 
