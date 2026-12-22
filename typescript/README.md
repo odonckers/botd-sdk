@@ -43,6 +43,8 @@ A `View` has a `value`, a `sync` state and the `sequence` it has folded:
 | `stale`   | The connection dropped. `value` is what was last known.        |
 | `failed`  | The server refused the subscription. `error` says why.         |
 
+On reconnect, a change of role or log clears the value and cursor before the client reports a connected status. The view then requests a fresh snapshot. A refused subscription clears both fields even if the role stayed the same.
+
 Read it with `for await (const view of client.shell())`, `view.onChange(fn)`, or `await view.until((value) => ...)`. `view.reached(outcome.through)` waits until a command's effect is in the view. `view.close()` ends the subscription.
 
 A view folds each event into the snapshot it started from. When an event does not follow the last one, the server asks for a resync, or the event is one the package does not fold itself, the view takes a fresh snapshot.

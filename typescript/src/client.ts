@@ -151,6 +151,7 @@ export class Client {
   #live: Live | undefined;
   #status: Status = { state: "connecting" };
   #logId: string | undefined;
+  #role: ServerHello["role"] | undefined;
   #lastHello: ServerHello | undefined;
   #nextCall = 1;
   #nextWire = 1;
@@ -516,12 +517,12 @@ export class Client {
     const { hello } = live;
     this.#directoryRows = new WeakSet();
     this.#live = live;
-    // State from another log, or from past this log's end, is not this server's.
+    const changed = this.#logId !== hello.log_id || this.#role !== hello.role;
     for (const sub of this.#subs) {
-      const otherLog = this.#logId !== undefined && this.#logId !== hello.log_id;
       const ahead = (sub.view.sequence ?? 0) > (hello.high_water ?? 0);
-      if (otherLog || ahead) sub.view._set({ value: undefined, sequence: undefined });
+      if (changed || ahead) sub.view._set({ value: undefined, sequence: undefined });
     }
+    this.#role = hello.role;
     this.#logId = hello.log_id;
     this.#lastHello = hello;
     const beat = Math.max(hello.heartbeat_ms, 1);
@@ -659,7 +660,7 @@ export class Client {
         if (pending?.kind === "request") pending.reject(new BotdError(frame.code, frame.message));
         if (current(pending)) {
           pending.sub.wire = undefined;
-          pending.sub.view._set({ sync: "failed", error: frame.message });
+          pending.sub.view._set({ value: undefined, sequence: undefined, sync: "failed", error: frame.message });
         }
         return;
       }

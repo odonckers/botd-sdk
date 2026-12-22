@@ -337,3 +337,69 @@ test("an answer to a subscribe the view has since replaced does not mark it live
   assert.equal(view.sequence, 9, "live only once the new snapshot arrived");
   client.close();
 });
+
+for (const change of ["role", "log", "neither"]) {
+  test(`thread reconnect when ${change} changes`, { timeout: 3000 }, async (t) => {
+    const f = await fake();
+    f.highWater = 7;
+    const cursors: (number | null | undefined)[] = [];
+    f.onFrame = (conn, frame) => {
+      if (frame.type !== "request" || frame.body.method !== "subscribe") return;
+      const { after, subscription } = frame.body;
+      cursors.push(after);
+      conn.send({ type: "response", id: frame.id, body: { kind: "subscribed", resumed: after != null } });
+      if (after == null) {
+        conn.send({
+          type: "snapshot",
+          subscription,
+          sequence: 7,
+          body: { kind: "thread", stream: { id: "t", version: 1 } },
+        });
+      }
+    };
+    const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+    t.after(() => client.close());
+    const view = client.thread("t");
+    const original = await view.reached(7);
+    const atConnect: unknown[] = [];
+    client.onStatus((status) => {
+      if (status.state === "connected") atConnect.push([view.value, view.sequence]);
+    });
+    if (change === "role") f.role = "observer";
+    if (change === "log") f.logId = "0190a000-0000-7000-8000-000000000099";
+    f.conns[0]!.socket.destroy();
+    await view.until((_, v) => cursors.length === 2 && v.sync === "live");
+    assert.deepEqual(atConnect, [change === "neither" ? [original, 7] : [undefined, undefined]]);
+    assert.deepEqual(cursors, [undefined, change === "neither" ? 7 : undefined]);
+  });
+}
+
+test("a refused resubscription clears cached data even with the same role", { timeout: 3000 }, async (t) => {
+  const f = await fake();
+  f.highWater = 4;
+  serveShell(
+    f,
+    () => ({ ...emptyShell, projects: [project("01", "private")] }),
+    () => 4,
+  );
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  t.after(() => client.close());
+  const view = client.shell();
+  await view.reached(4);
+  f.onFrame = (conn, frame) => {
+    if (frame.type === "request" && frame.body.method === "subscribe") {
+      conn.send({ type: "error", id: frame.id, code: "forbidden", message: "Access revoked" });
+    }
+  };
+  f.conns[0]!.socket.destroy();
+  await assert.rejects(
+    view.until(() => false),
+    /Access revoked/,
+  );
+  assert.equal(view.value, undefined);
+  assert.equal(view.sequence, undefined);
+  await assert.rejects(
+    view.until(() => true),
+    /Access revoked/,
+  );
+});

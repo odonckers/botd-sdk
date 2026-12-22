@@ -29,7 +29,7 @@ export class View<T> {
     this.#onClose = onClose;
   }
 
-  /** The current value: `undefined` until the first snapshot arrives, and after the server's log changed under it. */
+  /** `undefined` before a snapshot, after a role or log change, or on subscription refusal. */
   get value(): T | undefined {
     return this.#value;
   }
