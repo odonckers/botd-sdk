@@ -1,7 +1,6 @@
-// Runs the client against a real botd server, next to botd's own `bot` CLI,
-// built from the commit whose schema ../protocol/ holds.
-//
-//   BOTD_BIN=/path/to/botd BOT_BIN=/path/to/bot npm test
+// Runs the client against a real botd server and CLI.
+//   BOTD_BIN=/path/to/botd npm test
+// For split binaries at the pinned revision, also set BOT_BIN=/path/to/bot.
 //
 // Skipped when BOTD_BIN is unset. The server runs in a temporary home, with
 // ../testing/claude standing in for Claude Code: it replays recorded turns,
@@ -9,8 +8,8 @@
 // botd runs its own PostgreSQL, so it needs PostgreSQL 16 or newer
 // installed and refuses to run as root.
 import assert from "node:assert/strict";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -18,7 +17,7 @@ import { promisify } from "node:util";
 import { commandId, connect, sessionContacts, type Client, type ThreadState } from "../src/index.ts";
 
 const BOTD = process.env.BOTD_BIN;
-const BOT = process.env.BOT_BIN;
+let unified = false;
 const skip = !BOTD;
 const run = promisify(execFile);
 
@@ -28,13 +27,16 @@ let env: NodeJS.ProcessEnv = {};
 const socket = () => join(home, "run", "botd", "server.sock");
 
 async function startServer(): Promise<void> {
-  server = spawn(BOTD!, [], { env, stdio: ["ignore", "ignore", "inherit"] });
-  for (let i = 0; i < 300 && !existsSync(socket()); i++) await new Promise((r) => setTimeout(r, 100));
+  server = spawn(BOTD!, unified ? ["serve"] : [], { env, stdio: ["ignore", "ignore", "inherit"] });
+  for (let i = 0; i < 300 && !existsSync(socket()); i++) {
+    if (server.exitCode !== null || server.signalCode) throw new Error("botd stopped during startup");
+    await new Promise((r) => setTimeout(r, 100));
+  }
   if (!existsSync(socket())) throw new Error("botd did not open its socket");
 }
 
 async function stopServer(): Promise<void> {
-  if (!server || server.exitCode !== null) return;
+  if (!server || server.exitCode !== null || server.signalCode) return;
   const exited = new Promise((r) => server!.once("exit", r));
   server.kill("SIGTERM");
   await exited;
@@ -42,10 +44,12 @@ async function stopServer(): Promise<void> {
 
 before(async () => {
   if (skip) return;
+  const standin = join(import.meta.dirname, "..", "..", "testing", "claude");
+  accessSync(join(standin, "claude"), constants.X_OK);
   home = mkdtempSync(join(tmpdir(), "botd-sdk-"));
   for (const dir of ["config", "data", "state", "cache", "run"]) mkdirSync(join(home, dir), { mode: 0o700 });
   env = {
-    PATH: `${join(import.meta.dirname, "..", "..", "testing", "claude")}:${process.env.PATH}`,
+    PATH: `${standin}:${process.env.PATH}`,
     HOME: home,
     XDG_CONFIG_HOME: join(home, "config"),
     XDG_DATA_HOME: join(home, "data"),
@@ -53,6 +57,9 @@ before(async () => {
     XDG_CACHE_HOME: join(home, "cache"),
     XDG_RUNTIME_DIR: join(home, "run"),
   };
+  const usage = spawnSync(BOTD!, ["--help"], { env, encoding: "utf8", timeout: 10_000 });
+  if (usage.error) throw usage.error;
+  unified = /^\s*serve /m.test(usage.stdout);
   // A config.toml with a bridge host, the way `bot host add --ssh` writes one.
   const bridge = join(import.meta.dirname, "fixtures", "bridge.mjs");
   mkdirSync(join(home, "config", "botd"));
@@ -246,12 +253,14 @@ test("two clients see each other's sessions live", { skip }, async () => {
   driver.close();
 });
 
-test("a session started by the bot CLI shows up in the shell view", { skip: skip || !BOT }, async () => {
+test("a session started by the bot CLI shows up in the shell view", { skip }, async (t) => {
+  const cli = unified ? BOTD : process.env.BOT_BIN;
+  if (!cli) return t.skip("BOT_BIN is not set for the split CLI");
   const client = await local();
   const shell = client.shell();
   const root = join(home, "cli-project");
   mkdirSync(root);
-  const { stdout } = await run(BOT!, ["new", "--project", root, "--title", "From the CLI", "hello"], { env });
+  const { stdout } = await run(cli, ["new", "--project", root, "--title", "From the CLI", "hello"], { env });
   const id = stdout.trim().split(/\s+/).at(-1);
   const seen = await shell.until((s) => s.threads.some((t) => t.id === id));
   assert.equal(seen.threads.find((t) => t.id === id)?.title, "From the CLI");

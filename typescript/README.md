@@ -20,13 +20,13 @@ for await (const view of client.shell()) {
 
 ```ts
 await connect({ host: "nas" }); // [hosts.nas] in config.toml
-await connect({ routes: [{ kind: "bridge", command: ["ssh", "nas", "bot", "bridge"] }] });
+await connect({ routes: [{ kind: "bridge", command: ["ssh", "nas", "botd", "bridge"] }] });
 await connect({ routes: [{ kind: "socket", path: "/run/user/1000/botd/server.sock" }] });
 ```
 
-A `bridge` route runs a command and uses its standard input and output as the connection, so botd on another machine is reachable over SSH or Tailscale SSH. `tcp` routes are skipped until botd listens on TCP.
+A `bridge` route runs a command and uses its standard input and output as the connection, so botd on another machine is reachable over SSH or Tailscale SSH. The TypeScript client skips `tcp` routes because it lacks paired TLS support.
 
-The client starts nothing you did not ask for. To start botd when a socket route finds none, pass the command: `connect({ autostart: ["botd"] })`.
+The client starts nothing you did not ask for. To start botd when a socket route finds none, pass the command: `connect({ autostart: ["botd", "serve"] })`.
 
 Once connected, the client stays connected: it answers heartbeats, reconnects with capped, jittered backoff, and resubscribes every open view. `client.status` and `client.onStatus()` say where it stands.
 
@@ -67,3 +67,7 @@ Every failure is a `BotdError` with a `code`: the protocol's error codes, and `u
 ## Types
 
 Every frame is typed from botd's JSON Schema at the commit in [`../protocol/SOURCE`](../protocol/SOURCE). `npm run protocol` regenerates `src/types.ts`.
+
+## Integration tests
+
+With PostgreSQL 16 or newer available, run `BOTD_BIN=/path/to/botd npm test` as a non-root user. The fixture starts `botd serve` in a temporary home and uses the [recorded Claude turns](../testing/claude/README.md). For split binaries at the pinned protocol revision, also set `BOT_BIN=/path/to/bot`.
