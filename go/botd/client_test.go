@@ -140,43 +140,42 @@ func TestARefusalIsAnErrorWithTheProtocolsCode(t *testing.T) {
 
 func TestAViewGoesStaleWhenTheLinkDropsThenLiveFromAFreshSnapshot(t *testing.T) {
 	f := startFake(t)
-	var mu sync.Mutex
-	shell, seq := shellBody(project("01", "one")), 3
-	serveShell(f, func() map[string]any { mu.Lock(); defer mu.Unlock(); return shell },
-		func() any { mu.Lock(); defer mu.Unlock(); return seq })
+	ctx := testContext(t)
+	// Hold the replacement snapshot until the stale state has been observed.
+	resume := make(chan struct{})
+	var snapshots atomic.Int32
+	serveShell(f, func() map[string]any {
+		if snapshots.Load() == 1 {
+			return shellBody(project("01", "one"))
+		}
+		return shellBody(project("01", "one"), project("02", "two"))
+	}, func() any {
+		if snapshots.Add(1) == 1 {
+			return 3
+		}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+		return 5
+	})
 	client := connectTo(t, f.routes()...)
 	view := client.Shell()
-	ctx := testContext(t)
 	if _, err := view.Until(ctx, func(s Snapshot[protocol.ShellSnapshot]) bool { return len(s.Value.Projects) == 1 }); err != nil {
 		t.Fatal(err)
 	}
-	var syncs []Sync
-	var seen sync.WaitGroup
-	seen.Add(1)
-	go func() {
-		defer seen.Done()
-		for {
-			changed := view.Changed()
-			<-changed
-			now := view.Get()
-			syncs = append(syncs, now.Sync)
-			if now.Closed || (now.Sync == Live && len(now.Value.Projects) == 2) {
-				return
-			}
-		}
-	}()
-	mu.Lock()
-	shell, seq = shellBody(project("01", "one"), project("02", "two")), 5
-	mu.Unlock()
 	f.conn(1).Close()
+	_, err := view.Until(ctx, func(s Snapshot[protocol.ShellSnapshot]) bool {
+		return s.Sync == Stale && len(s.Value.Projects) == 1
+	})
+	close(resume)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := view.Until(ctx, func(s Snapshot[protocol.ShellSnapshot]) bool {
 		return s.Sync == Live && len(s.Value.Projects) == 2
 	}); err != nil {
 		t.Fatal(err)
-	}
-	seen.Wait()
-	if !slices.Contains(syncs, Stale) {
-		t.Fatalf("went through %v", syncs)
 	}
 	if s := view.Get().Sequence; s == nil || *s != 5 {
 		t.Fatalf("sequence %v", s)
