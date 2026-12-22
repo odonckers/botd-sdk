@@ -299,10 +299,11 @@ final class ClientTests: XCTestCase {
 extension FakeServer {
     /// The `n`th connection, if it has said hello yet.
     func connectionNow(_ n: Int) throws -> FakeConn {
-        guard let conn = (try? syncConnections()).flatMap({ $0.count >= n ? $0[n - 1] : nil }) else {
+        let connections = syncConnections()
+        guard n > 0, n <= connections.count else {
             throw BotdError(.closed, "No connection \(n) yet.")
         }
-        return conn
+        return connections[n - 1]
     }
 }
 

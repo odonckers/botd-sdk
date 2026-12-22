@@ -70,7 +70,7 @@ public actor Client {
     }
     private var lives: UInt64 = 0
     public private(set) var status: Status = .connecting
-    private var logID: Wire.LogId?
+    private var authority = UUID()
     private var lastHello: Wire.ServerHello?
     private var nextCall: Wire.CallId = 1
     private var nextWire: Wire.SubscriptionId = 1
@@ -171,7 +171,7 @@ public actor Client {
         }
     }
 
-    /// The server's hello on the current connection, or the last one.
+    /// The latest server hello, cleared if the device must pair again.
     public var hello: Wire.ServerHello? { lastHello }
 
     /// The status now and on every change, until the client closes.
@@ -244,6 +244,10 @@ public actor Client {
             }
             return view
         }
+        if case .disconnected(let error) = status, error.needsPairing {
+            sub.fail(error.message)
+            return view
+        }
         subs.append(sub)
         if live != nil {
             sendSubscribe(sub)
@@ -307,34 +311,33 @@ public actor Client {
     /// Sends a command under a new version 7 command id, or under `id`.
     /// `make` builds the request around the id. When the connection drops
     /// before the answer, or the server answers `unavailable`, it waits for
-    /// the connection and sends the command again under the same id, so
-    /// the server runs it once. After `retryFor` seconds it gives up with
-    /// `outcomeUnknown`, whose `commandID` is the id to send it again under.
+    /// the connection and retries under the original id while the server,
+    /// role and log stay the same. A change or timeout throws `outcomeUnknown`
+    /// with the id to reconcile on the original server.
     public func command(
         id: Wire.CommandId? = nil, retryFor: TimeInterval = retrySeconds,
         _ make: (Wire.CommandId) -> Wire.RequestBody
     ) async throws -> Wire.ResponseBody {
+        if case .disconnected(let error) = status, error.needsPairing { throw error }
         let id = id ?? commandID()
         let body = make(id)
         let until = Date().addingTimeInterval(retryFor)
         let unknown = BotdError(
-            .outcomeUnknown, "botd did not answer command \(id). Send it again under the same id.", commandID: id)
-        // Another log has no record of the id, so a retry there could run
-        // the command twice.
-        let log = logID
+            .outcomeUnknown, "Check command \(id) on the original server before retrying.", commandID: id)
+        let original = authority
         var attempt = 0
         while true {
             do {
-                if logID != log { throw unknown }
+                guard original == authority, attempt == 0 || until.timeIntervalSinceNow > 0 else { throw unknown }
                 return try await call(body, deadline: until, unknown: unknown)
             } catch let error as BotdError {
                 let retry = [.outcomeUnknown, .notConnected, .unavailable].contains(error.code)
                 if !retry || error.commandID == id { throw error }
                 let left = until.timeIntervalSinceNow
-                if left <= 0 || closed { throw unknown }
-                if case .disconnected(let down) = status, down.needsPairing { throw down }
+                if left <= 0 || closed || authority != original { throw unknown }
                 let base = min(0.1 * pow(2, Double(min(attempt, 5))), Client.maxBackoffSeconds)
                 await delay(min(left, base / 2 + Double.random(in: 0...(base / 2))))
+                guard original == authority else { throw unknown }
                 await connected(within: until.timeIntervalSinceNow)
                 attempt += 1
             }
@@ -475,13 +478,13 @@ public actor Client {
         contactSession = UUID()
         var live = newLive
         let hello = live.hello
-        // State from another log, or from past this log's end, is not this server's.
+        let changed = lastHello?.server != hello.server || lastHello?.logID != hello.logID
+            || lastHello?.role != hello.role || ![.operator, .observer, .agent].contains(hello.role)
+        if changed { authority = UUID() }
         for sub in subs {
-            let otherLog = logID != nil && logID != hello.logID
             let ahead = (sub.sequence ?? 0) > (hello.highWater ?? 0)
-            if otherLog || ahead { sub.reset() }
+            if changed || ahead { sub.reset() }
         }
-        logID = hello.logID
         lastHello = hello
         let id = live.id
         let link = live.link
@@ -543,7 +546,7 @@ public actor Client {
     private func lost(_ id: UInt64, _ error: BotdError) {
         guard let live, live.id == id else { return }
         drop(error)
-        if closed { return }
+        if closed || error.needsPairing { return }
         // Only a connection that held counts as a success, so a server
         // that drops every connection at once still gets backed off.
         if Date().timeIntervalSince(live.since) >= TimeInterval(live.hello.heartbeatMs) / 1000 { failures = 0 }
@@ -564,9 +567,15 @@ public actor Client {
                     .outcomeUnknown, "The connection dropped before botd answered: \(error.message)"))
             }
         }
+        if error.needsPairing {
+            authority = UUID()
+            lastHello = nil
+            for (_, waiter) in waiters { waiter.resume() }
+            waiters = [:]
+        }
         for sub in subs {
             sub.wire = nil
-            sub.setSync(.stale)
+            if error.needsPairing { sub.fail(error.message) } else { sub.setSync(.stale) }
         }
         setStatus(.disconnected(error))
     }
@@ -595,14 +604,8 @@ public actor Client {
         } catch {
             if closed { return }
             let error = (error as? BotdError) ?? BotdError(.unreachable, "\(error)")
-            setStatus(.disconnected(error))
-            // Only pairing again helps: wake the commands that wait.
-            if error.needsPairing {
-                for (_, waiter) in waiters { waiter.resume() }
-                waiters = [:]
-                return
-            }
-            schedule()
+            drop(error)
+            if !error.needsPairing { schedule() }
         }
     }
 
@@ -754,6 +757,8 @@ private final class Sub<Value: Sendable>: AnySub {
         view?.update {
             $0.sync = .failed
             $0.error = message
+            $0.value = nil
+            $0.cursor = .none
         }
     }
 

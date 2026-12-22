@@ -8,14 +8,14 @@ public enum Sync: String, Sendable, Hashable {
     case live
     /// The connection dropped. The value is what was last known.
     case stale
-    /// The server refused the subscription. `error` says why.
+    /// The subscription or authentication failed. `error` says why.
     case failed
 }
 
 /// One reading of a view.
 public struct ViewState<Value: Sendable>: Sendable {
-    /// The current value: nil until the first snapshot arrives, and after
-    /// the server's log changed under it.
+    /// Nil before a snapshot, after a change of server, role or log,
+    /// or after a subscription or authentication failure.
     public var value: Value?
     public var sync: Sync
     /// Why the server refused the subscription, when `sync` is `failed`.
