@@ -14,6 +14,7 @@ export class FakeServer {
   readonly dir = mkdtempSync(join(tmpdir(), "botd-sdk-fake-"));
   readonly path = join(this.dir, "s.sock");
   readonly conns: FakeConn[] = [];
+  serverName = "fake";
   logId = "0190a000-0000-7000-8000-000000000000";
   highWater: number | null = null;
   role: "operator" | "observer" | "agent" = "operator";
@@ -55,7 +56,7 @@ export class FakeServer {
           conn.send({
             type: "hello",
             protocol: 1,
-            server: "fake",
+            server: this.serverName,
             log_id: this.logId,
             high_water: this.highWater,
             role: this.role,

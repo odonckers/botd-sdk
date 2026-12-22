@@ -1,6 +1,7 @@
 // The client against a stand-in server: what it does when the link drops,
 // goes silent, or comes back to another log.
 import assert from "node:assert/strict";
+import { renameSync } from "node:fs";
 import { after, test } from "node:test";
 import { BotdError, connect, type ShellSnapshot } from "../src/index.ts";
 import { FakeServer, type FakeConn } from "./fake.ts";
@@ -338,13 +339,27 @@ test("an answer to a subscribe the view has since replaced does not mark it live
   client.close();
 });
 
-for (const change of ["role", "log", "neither"]) {
+for (const change of ["role", "log", "server", "route", "neither"]) {
   test(`thread reconnect when ${change} changes`, { timeout: 3000 }, async (t) => {
     const f = await fake();
-    f.highWater = 7;
+    const next = change === "route" ? await fake() : f;
+    next.highWater = f.highWater = 7;
+    const commands: string[] = [];
+    const reports: string[] = [];
     const cursors: (number | null | undefined)[] = [];
-    f.onFrame = (conn, frame) => {
-      if (frame.type !== "request" || frame.body.method !== "subscribe") return;
+    next.onFrame = f.onFrame = (conn, frame) => {
+      if (frame.type !== "request") return;
+      if (frame.body.method === "capture") {
+        commands.push(frame.body.command_id);
+        if (commands.length === 1) return conn.socket.destroy();
+        return conn.send({ type: "response", id: frame.id, body: { kind: "capture_stored", capture: "c", bot: "b" } });
+      }
+      if (frame.body.method === "report_presence" || frame.body.method === "register_notifier") {
+        reports.push(frame.body.method);
+        const kind = frame.body.method === "report_presence" ? "presence_reported" : "notifier_registered";
+        return conn.send({ type: "response", id: frame.id, body: { kind } });
+      }
+      if (frame.body.method !== "subscribe") return;
       const { after, subscription } = frame.body;
       cursors.push(after);
       conn.send({ type: "response", id: frame.id, body: { kind: "subscribed", resumed: after != null } });
@@ -357,7 +372,12 @@ for (const change of ["role", "log", "neither"]) {
         });
       }
     };
-    const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+    const client = await connect({
+      routes: [
+        { kind: "socket", path: f.path },
+        { kind: "socket", path: next.path },
+      ],
+    });
     t.after(() => client.close());
     const view = client.thread("t");
     const original = await view.reached(7);
@@ -365,10 +385,23 @@ for (const change of ["role", "log", "neither"]) {
     client.onStatus((status) => {
       if (status.state === "connected") atConnect.push([view.value, view.sequence]);
     });
+    await client.request({ method: "report_presence", presence: "focused", viewing: "t" });
+    await client.request({ method: "register_notifier" });
+    if (change === "route") renameSync(f.path, f.path + ".offline");
+    if (change === "server") f.serverName = "other";
     if (change === "role") f.role = "observer";
     if (change === "log") f.logId = "0190a000-0000-7000-8000-000000000099";
-    f.conns[0]!.socket.destroy();
+    const id = "0193a000-0000-7000-8000-000000000001";
+    const command = client.command({ method: "capture", text: "private" }, { id });
+    if (change === "neither") await command;
+    else
+      await assert.rejects(
+        command,
+        (e: unknown) => e instanceof BotdError && e.code === "outcome_unknown" && e.commandId === id,
+      );
+    assert.deepEqual(commands, change === "neither" ? [id, id] : [id]);
     await view.until((_, v) => cursors.length === 2 && v.sync === "live");
+    assert.deepEqual(reports, ["report_presence", "register_notifier"]);
     assert.deepEqual(atConnect, [change === "neither" ? [original, 7] : [undefined, undefined]]);
     assert.deepEqual(cursors, [undefined, change === "neither" ? 7 : undefined]);
   });
