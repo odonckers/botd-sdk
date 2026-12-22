@@ -198,9 +198,19 @@ public actor Client {
 
     // MARK: Views
 
-    /// Follows the shell: projects, thread summaries, bots, tasks and the
-    /// decision queue.
+    /// Follows the general shell. A paired connection may see sessions
+    /// only. Use the directory for contacts.
     public func shell() -> LiveView<Wire.ShellSnapshot> {
+        shell(management: false)
+    }
+
+    /// Explicit operator inventory for task and decision management. Requires
+    /// a connected operator. A refusal or authority change ends this view.
+    public func managementShell() -> LiveView<Wire.ShellSnapshot> {
+        shell(management: true)
+    }
+
+    private func shell(management: Bool) -> LiveView<Wire.ShellSnapshot> {
         subscribe(Fold(
             target: .shell, resumes: false,
             snapshot: { body in
@@ -211,7 +221,7 @@ public actor Client {
                 if case .shell(let event) = body { return applyShellChanges(value, event.changes) }
                 return nil
             },
-            delta: nil))
+            delta: nil), management: management)
     }
 
     /// Follows one thread: its latest turns, then every event, with
@@ -230,7 +240,7 @@ public actor Client {
             delta: { value, delta in value.applying(delta) }))
     }
 
-    private func subscribe<Value: Sendable>(_ fold: Fold<Value>) -> LiveView<Value> {
+    private func subscribe<Value: Sendable>(_ fold: Fold<Value>, management: Bool = false) -> LiveView<Value> {
         let sub = Sub<Value>(fold: fold)
         let key = sub.key
         let view = LiveView<Value>(onClose: { [weak self] in
@@ -247,6 +257,13 @@ public actor Client {
         if case .disconnected(let error) = status, error.needsPairing {
             sub.fail(error.message)
             return view
+        }
+        if management {
+            guard live?.hello.role == .operator else {
+                sub.fail("Task management requires a connected operator.")
+                return view
+            }
+            sub.managementAuthority = authority
         }
         subs.append(sub)
         if live != nil {
@@ -265,6 +282,12 @@ public actor Client {
     /// Subscribes under a new wire id, resuming from the view's cursor
     /// where its kind allows.
     private func sendSubscribe(_ sub: AnySub) {
+        if let original = sub.managementAuthority,
+           original != authority || live?.hello.role != .operator {
+            subs.removeAll { $0 === sub }
+            sub.fail("The operator connection changed. Open task management again.")
+            return
+        }
         let wire = nextWire
         nextWire += 1
         sub.wire = wire
@@ -273,8 +296,17 @@ public actor Client {
         let id = nextCall
         nextCall += 1
         pending[id] = .subscribe(sub, wire: wire)
-        let body = Wire.RequestBody.Subscribe(subscription: wire, target: sub.target, after: sub.resumeAfter)
-        send(.request(.init(body: .subscribe(body), id: id)))
+        let body: Wire.RequestBody
+        if sub.managementAuthority != nil {
+            // This method is newer than the pinned schema. Management always
+            // takes a new snapshot, never an ordinary subscription or cursor.
+            body = .other(.object([
+                "method": .string("subscribe_management"), "subscription": .number(Double(wire))
+            ]))
+        } else {
+            body = .subscribe(.init(subscription: wire, target: sub.target, after: sub.resumeAfter))
+        }
+        send(.request(.init(body: body, id: id)))
         if sub.streams { send(.credit(.init(frames: Client.credit, subscription: wire))) }
     }
 
@@ -575,6 +607,7 @@ public actor Client {
         }
         for sub in subs {
             sub.wire = nil
+            if sub.managementAuthority != nil { sub.reset() }
             if error.needsPairing { sub.fail(error.message) } else { sub.setSync(.stale) }
         }
         setStatus(.disconnected(error))
@@ -649,6 +682,7 @@ public actor Client {
             if case .request(let continuation) = call { continuation.resume(throwing: BotdError(error)) }
             if case .subscribe(let sub, let wire) = call, sub.wire == wire {
                 sub.wire = nil
+                if sub.managementAuthority != nil { subs.removeAll { $0 === sub } }
                 sub.fail(error.message)
             }
         case .snapshot(let snapshot):
@@ -716,6 +750,7 @@ struct Fold<Value: Sendable> {
 
 /// One subscription the client keeps across connections, whatever its value.
 private class AnySub {
+    var managementAuthority: UUID?
     let key = UUID()
     var wire: Wire.SubscriptionId?
     var spent: Int64 = 0
