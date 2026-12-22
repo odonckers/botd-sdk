@@ -49,7 +49,7 @@ Once connected, the client stays connected: it sends heartbeats, reconnects with
 
 `client.Shell()` follows projects, sessions, bots, tasks and the decision queue. `client.Thread(id)` follows one thread: its latest turns, every event after, and the text still streaming, as a `ThreadState`.
 
-`view.Get()` returns a `Snapshot`: the `Value` (nil until the first snapshot), the `Sync` state (`Syncing`, `Live`, `Stale` or `Failed`) and the `Sequence` folded in. A stale view keeps its last value during a disconnect. If the role or log changes on reconnect, the client clears the cached value and sequence before reporting a connected status and requests a fresh snapshot. A failed subscription also clears both. `view.Changed()` returns a channel that closes on the next change. `view.Until(ctx, ready)` waits for a condition, and `view.Reached(ctx, answer.Through)` waits until a command's effect is in the view. `view.Close()` ends the subscription.
+`view.Get()` returns a `Snapshot`: the `Value` (nil until the first snapshot), the `Sync` state (`Syncing`, `Live`, `Stale` or `Failed`) and the `Sequence` folded in. A stale view keeps its last value during a disconnect. If the route, server name, role or log changes on reconnect, or the client cannot recognize the role, the client clears the cached value and sequence before reporting a connected status and requests a fresh snapshot. A failed subscription also clears both. `view.Changed()` returns a channel that closes on the next change. `view.Until(ctx, ready)` waits for a condition, and `view.Reached(ctx, answer.Through)` waits until a command's effect is in the view. `view.Close()` ends the subscription.
 
 A view folds each event into the snapshot it started from. When an event does not follow the last one, the server asks for a resync, or an inbox or decision event arrives, the view takes a fresh snapshot. Values are never changed in place, so a value you hold stays as it was.
 
@@ -67,10 +67,14 @@ answer, err := client.Command(ctx, protocol.RequestBody{
 }, botd.CommandOptions{})
 ```
 
-`Request` sends any request and returns its answer. `Command` does the same for a request that carries a command id: it mints a version 7 id, and when the connection drops before the answer it sends the command again under the same id, so botd runs it once. After 30 seconds it fails with an `*botd.Error` whose `Code` is `outcome_unknown` and whose `CommandID` is the id to send it again under: `botd.CommandOptions{ID: ...}`.
+`Request` sends any request and returns its answer. `Command` does the same for a request that carries a command id: it mints a version 7 id, and when the connection drops before the answer it sends the command again under the same id, so botd runs it once. Retries stop after 30 seconds or if the route, server name, role or log changes. An unrecognized role also stops retries on reconnect. The returned `*botd.Error` has code `outcome_unknown` and the original `CommandID`. Check the outcome on the original server before retrying there with `botd.CommandOptions{ID: ...}`.
 
 Every failure from botd or the connection is an `*botd.Error` with a `Code`: the protocol's error codes, and `unreachable`, `not_connected`, `outcome_unknown` and `closed` from the client. `botd.IsCode(err, "forbidden")` checks one.
 
 ## Types
 
 `protocol` is generated from botd's JSON Schema at the commit in [`../protocol/SOURCE`](../protocol/SOURCE). JSON Schema's tagged unions have no Go equivalent, so a union is one struct with every variant's fields, and its tag (`Type`, `Kind` or `Method`) says which variant it is. A field two variants spell with different types is a `json.RawMessage`. `go generate ./...` regenerates it.
+
+## Integration tests
+
+Run `BOTD_BIN=/path/to/botd go test -race -count=1 ./...` with PostgreSQL 16 or newer on PATH as a non-root user. The tests start a disposable daemon and use recorded Claude turns. Set `BOT_BIN=/path/to/bot` as well when testing the older split binaries.

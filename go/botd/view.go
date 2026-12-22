@@ -24,8 +24,8 @@ const (
 
 // Snapshot is a view's state at one moment.
 type Snapshot[T any] struct {
-	// Value is nil before a snapshot, after a role or log change,
-	// or when the subscription fails.
+	// Value is nil before a snapshot, after a route, server, role
+	// or log change, or when the subscription fails.
 	Value *T
 	Sync  Sync
 	// Why the server refused the subscription, when Sync is Failed.

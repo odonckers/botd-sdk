@@ -17,11 +17,12 @@ import (
 // answers.
 func (c *Client) open(ctx context.Context) (*conn, error) {
 	var reasons []string
-	for _, route := range c.routes {
+	for index, route := range c.routes {
 		l, err := c.dial(ctx, route)
 		if err == nil {
 			var live *conn
 			if live, err = c.hello(ctx, l); err == nil {
+				live.route = index
 				return live, nil
 			}
 		}
@@ -144,7 +145,12 @@ func (c *Client) hello(ctx context.Context, l *link) (*conn, error) {
 func (c *Client) attach(live *conn) {
 	hello := live.hello
 	c.live = live
-	changed := c.logID != hello.LogID || c.role != hello.Role
+	scope := connectionScope{live.route, live.link.describe, hello.Server, hello.LogID, hello.Role}
+	known := hello.Role == protocol.RoleOperator || hello.Role == protocol.RoleObserver || hello.Role == protocol.RoleAgent
+	changed := c.scope == nil || *c.scope != scope || !known
+	if changed {
+		c.scope = &scope
+	}
 	var high protocol.Sequence
 	if hello.HighWater != nil {
 		high = *hello.HighWater
@@ -155,7 +161,6 @@ func (c *Client) attach(live *conn) {
 			s.forget(true)
 		}
 	}
-	c.logID, c.role = hello.LogID, hello.Role
 	c.lastHello = &hello
 	c.setStatus(Status{State: Connected, Hello: &hello, Route: live.link.describe})
 	go c.write(live)
@@ -353,14 +358,19 @@ func (c *Client) queue(data []byte) {
 	}
 }
 
-func (c *Client) call(ctx context.Context, body protocol.RequestBody) (protocol.ResponseBody, error) {
-	r, err := c.exchange(ctx, body, nil)
-	return r.body, err
-}
-
 // exchange keeps the original reply for methods newer than the generated schema.
 func (c *Client) exchange(ctx context.Context, body any, session <-chan struct{}) (reply, error) {
+	return c.exchangeOn(ctx, body, session, nil)
+}
+
+var errScopeChanged = errorf("outcome_unknown", "Connection changed before retry.")
+
+func (c *Client) exchangeOn(ctx context.Context, body any, session <-chan struct{}, scope *connectionScope) (reply, error) {
 	c.mu.Lock()
+	if scope != nil && c.scope != scope {
+		c.mu.Unlock()
+		return reply{}, errScopeChanged
+	}
 	if c.closed {
 		c.mu.Unlock()
 		return reply{}, errorf("not_connected", "The client is closed.")

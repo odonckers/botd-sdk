@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -103,8 +104,7 @@ type Client struct {
 	live          *conn
 	status        Status
 	statusChanged chan struct{}
-	logID         protocol.LogId
-	role          protocol.Role
+	scope         *connectionScope
 	lastHello     *protocol.ServerHello
 	nextCall      protocol.CallId
 	nextWire      protocol.SubscriptionId
@@ -129,9 +129,20 @@ type reply struct {
 	err  error
 }
 
+// Each change allocates a new scope so a command cannot retry across a
+// change and back, even if the final hello matches the original.
+type connectionScope struct {
+	route    int
+	endpoint string
+	server   string
+	logID    protocol.LogId
+	role     protocol.Role
+}
+
 // conn is one open link that has said hello.
 type conn struct {
 	link      *link
+	route     int
 	reader    *bufio.Reader
 	hello     protocol.ServerHello
 	since     time.Time
@@ -158,6 +169,10 @@ func Connect(ctx context.Context, options Options) (*Client, error) {
 	}
 	if len(routes) == 0 {
 		return nil, errorf("unreachable", "No routes to try.")
+	}
+	routes = slices.Clone(routes)
+	for i := range routes {
+		routes[i].Command = slices.Clone(routes[i].Command)
 	}
 	c := &Client{
 		routes:        routes,
@@ -265,10 +280,15 @@ func threadMirror(id protocol.ThreadId) mirror[ThreadState] {
 // with outcome_unknown. Subscriptions belong to views: use Shell and
 // Thread.
 func (c *Client) Request(ctx context.Context, body protocol.RequestBody) (protocol.ResponseBody, error) {
+	return c.request(ctx, body, nil)
+}
+
+func (c *Client) request(ctx context.Context, body protocol.RequestBody, scope *connectionScope) (protocol.ResponseBody, error) {
 	if body.Method == "subscribe" || body.Method == "unsubscribe" {
 		return protocol.ResponseBody{}, errorf("unexpected", "Views manage subscriptions: use Shell or Thread.")
 	}
-	answer, err := c.call(ctx, body)
+	reply, err := c.exchangeOn(ctx, body, nil, scope)
+	answer := reply.body
 	if err != nil {
 		return answer, err
 	}
@@ -289,9 +309,9 @@ type CommandOptions struct {
 // Command sends a request that carries a command id, under a new version 7
 // id or under options.ID. When the connection drops before the answer, or
 // the server answers unavailable, it waits for the connection and sends
-// the command again under the same id, so the server runs it once. After
-// RetryFor it gives up with outcome_unknown, whose CommandID is the id to
-// send it again under.
+// the command again under the same id. A route, server, role or log
+// change stops retries with outcome_unknown and the original CommandID,
+// as does reaching RetryFor.
 func (c *Client) Command(ctx context.Context, body protocol.RequestBody, options CommandOptions) (protocol.ResponseBody, error) {
 	id := options.ID
 	if id == "" {
@@ -305,25 +325,17 @@ func (c *Client) Command(ctx context.Context, body protocol.RequestBody, options
 	defer cancel()
 	body.CommandID = id
 	unknown := func() error {
-		return &Error{Code: "outcome_unknown", Message: "botd did not answer command " + string(id) + ". Send it again under the same id.", CommandID: id}
+		return &Error{Code: "outcome_unknown", Message: "botd did not answer command " + string(id) + ". Check the outcome on the original server before retrying under the same id.", CommandID: id}
 	}
-	// Another log has no record of the id, so a retry there could run the
-	// command twice.
 	c.mu.Lock()
-	log := c.logID
+	scope := c.scope
 	c.mu.Unlock()
 	for attempt := 0; ; attempt++ {
-		c.mu.Lock()
-		moved := c.logID != log
-		c.mu.Unlock()
-		if moved {
-			return protocol.ResponseBody{}, unknown()
-		}
-		answer, err := c.Request(ctx, body)
+		answer, err := c.request(ctx, body, scope)
 		if err == nil {
 			return answer, nil
 		}
-		if ctx.Err() != nil {
+		if err == errScopeChanged || ctx.Err() != nil {
 			return answer, unknown()
 		}
 		e, ok := err.(*Error)

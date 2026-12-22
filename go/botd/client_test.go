@@ -428,11 +428,14 @@ func TestAnAnswerToAReplacedSubscribeDoesNotMarkTheViewLive(t *testing.T) {
 	}
 }
 
-func TestThreadResumeRequiresTheSameLogAndRole(t *testing.T) {
-	for _, scenario := range []string{"same", "role changed", "log changed"} {
+func TestThreadResumeRequiresTheSameScope(t *testing.T) {
+	for _, scenario := range []string{"same", "role changed", "log changed", "server changed", "route changed", "unknown role"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := startFake(t)
 			f.highWater = 7
+			if scenario == "unknown role" {
+				f.role = "future"
+			}
 			f.onFrame = func(c *fakeConn, frame protocol.ClientFrame) {
 				if frame.Type != "request" || frame.Body.Method != "subscribe" {
 					return
@@ -440,14 +443,26 @@ func TestThreadResumeRequiresTheSameLogAndRole(t *testing.T) {
 				c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{"kind": "subscribed", "resumed": false}})
 				c.send(map[string]any{"type": "snapshot", "subscription": frame.Body.Subscription, "sequence": 7, "body": map[string]any{"kind": "thread", "stream": map[string]any{"id": "t", "version": 1}}})
 			}
-			view := connectTo(t, f.routes()...).Thread("t")
+			next := f
+			routes := f.routes()
+			if scenario == "route changed" {
+				next = startFake(t)
+				next.highWater = 7
+				routes = append(routes, next.routes()...)
+			}
+			view := connectTo(t, routes...).Thread("t")
 			ctx := testContext(t)
 			if _, err := view.Reached(ctx, nil); err != nil {
 				t.Fatal(err)
 			}
 			after := make(chan string, 1)
-			f.set(func(f *fakeServer) {
+			if next != f {
+				f.ln.Close()
+			}
+			next.set(func(f *fakeServer) {
 				switch scenario {
+				case "server changed":
+					f.server = "other"
 				case "role changed":
 					f.role = "observer"
 				case "log changed":
@@ -501,4 +516,48 @@ func TestRefusedResubscriptionDiscardsTheCachedView(t *testing.T) {
 	}
 	_, err = view.Until(ctx, func(Snapshot[protocol.ShellSnapshot]) bool { return true })
 	wantCode(t, err, "failed")
+}
+
+func TestLostCommandIsNotRetriedAfterScopeChange(t *testing.T) {
+	for _, change := range []string{"role", "server", "log", "route", "unknown role"} {
+		t.Run(change, func(t *testing.T) {
+			first, fallback := startFake(t), startFake(t)
+			if change == "unknown role" {
+				first.role = "future"
+			}
+			var sent atomic.Int32
+			receive := func(c *fakeConn, frame protocol.ClientFrame) {
+				if frame.Type != "request" {
+					return
+				}
+				if sent.Add(1) == 1 {
+					first.set(func(f *fakeServer) {
+						switch change {
+						case "role":
+							f.role = "observer"
+						case "server":
+							f.server = "other"
+						case "log":
+							f.logID = "0190a000-0000-7000-8000-000000000099"
+						case "route":
+							f.ln.Close()
+						}
+					})
+					c.Close()
+					return
+				}
+				c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{"kind": "capture_stored", "capture": "c", "bot": "b"}})
+			}
+			first.onFrame, fallback.onFrame = receive, receive
+			client := connectTo(t, SocketRoute(first.path), SocketRoute(fallback.path))
+			id := NewCommandID()
+			_, err := client.Command(testContext(t), protocol.RequestBody{Method: "capture", Text: "private"}, CommandOptions{ID: id})
+			if seen := sent.Load(); seen != 1 {
+				t.Fatalf("command sent %d times", seen)
+			}
+			if e := wantCode(t, err, "outcome_unknown"); e.CommandID != id {
+				t.Fatalf("command id %q", e.CommandID)
+			}
+		})
+	}
 }

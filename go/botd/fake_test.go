@@ -25,6 +25,7 @@ type fakeServer struct {
 
 	mu          sync.Mutex
 	conns       []*fakeConn
+	server      string
 	logID       string
 	role        string
 	highWater   any
@@ -65,7 +66,7 @@ func startFake(t *testing.T) *fakeServer {
 	}
 	f := &fakeServer{
 		t: t, dir: dir, path: path, ln: ln,
-		role: "operator", logID: "0190a000-0000-7000-8000-000000000000",
+		server: "fake", role: "operator", logID: "0190a000-0000-7000-8000-000000000000",
 		heartbeatMs: 10_000,
 		onFrame:     func(*fakeConn, protocol.ClientFrame) {},
 		arrived:     make(chan struct{}),
@@ -110,7 +111,7 @@ func (f *fakeServer) serve(c *fakeConn) {
 			greeted = true
 			f.conns = append(f.conns, c)
 			hello := map[string]any{
-				"type": "hello", "protocol": 1, "server": "fake", "log_id": f.logID,
+				"type": "hello", "protocol": 1, "server": f.server, "log_id": f.logID,
 				"high_water": f.highWater, "role": f.role, "heartbeat_ms": f.heartbeatMs,
 			}
 			close(f.arrived)
