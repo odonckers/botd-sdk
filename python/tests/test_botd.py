@@ -1,7 +1,8 @@
-"""Runs the client against a real botd server, next to botd's own `bot` CLI, built from the
-commit whose schema ../protocol/ holds.
+"""Runs the client against a real botd server and its CLI.
 
-    BOTD_BIN=/path/to/botd BOT_BIN=/path/to/bot pytest
+    BOTD_BIN=/path/to/botd uv run pytest tests/test_botd.py
+
+For the split binaries at the pinned protocol revision, also set BOT_BIN=/path/to/bot.
 
 Skipped when BOTD_BIN is unset. The server runs in a temporary home, with ../testing/claude
 standing in for Claude Code: it replays recorded turns, so each turn streams text, runs
@@ -34,6 +35,8 @@ pytestmark = pytest.mark.skipif(not BOTD, reason="BOTD_BIN is not set")
 
 class Server:
     def __init__(self) -> None:
+        if not os.access(STANDIN / "claude", os.X_OK):
+            raise RuntimeError("The test Claude executable must be available before starting botd")
         self.home = Path(tempfile.mkdtemp(prefix="botd-sdk-py-"))
         for d in ("config", "data", "state", "cache", "run"):
             (self.home / d).mkdir(mode=0o700)
@@ -55,8 +58,14 @@ class Server:
         self.config.write_text(f'[hosts.far]\nroutes = [{{ kind = "bridge", command = {json.dumps(bridge)} }}]\n')
 
     def start(self) -> None:
-        self.process = subprocess.Popen([BOTD], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        usage = subprocess.run([BOTD, "--help"], check=False, env=self.env, capture_output=True, text=True, timeout=10)
+        unified = any(line.lstrip().startswith("serve ") for line in usage.stdout.splitlines())
+        self.cli = BOTD if unified else BOT
+        args = [BOTD, "serve"] if unified else [BOTD]
+        self.process = subprocess.Popen(args, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         for _ in range(300):
+            if self.process.poll() is not None:
+                raise RuntimeError(f"botd exited with status {self.process.returncode} before opening its socket")
             if os.path.exists(self.socket):
                 return
             time.sleep(0.1)
@@ -71,10 +80,12 @@ class Server:
 @pytest.fixture(scope="module")
 def server():
     s = Server()
-    s.start()
-    yield s
-    s.stop()
-    shutil.rmtree(s.home, ignore_errors=True)
+    try:
+        s.start()
+        yield s
+    finally:
+        s.stop()
+        shutil.rmtree(s.home, ignore_errors=True)
 
 
 async def local(server) -> botd.Client:
@@ -109,10 +120,14 @@ async def create_thread(client, project, title, thread=None, **overrides) -> str
     return thread
 
 
+def message(thread, turn, text) -> dict:
+    command = {"type": "send_message", "turn": turn, "item": command_id(), "message": {"text": text}}
+    return {"method": "thread_command", "thread": thread, "command": command}
+
+
 async def send(client, thread, text) -> str:
     turn = command_id()
-    command = {"type": "send_message", "turn": turn, "item": command_id(), "message": {"text": text}}
-    outcome = await client.command({"method": "thread_command", "thread": thread, "command": command})
+    outcome = await client.command(message(thread, turn, text))
     assert outcome["result"] == "accepted"
     return turn
 
@@ -202,13 +217,14 @@ async def test_two_clients_see_each_others_sessions_live(server):
     driver.close()
 
 
-@pytest.mark.skipif(not BOT, reason="BOT_BIN is not set")
 async def test_a_session_started_by_the_bot_cli_shows_up_in_the_shell_view(server):
+    if not server.cli:
+        pytest.skip("BOT_BIN is not set for the split CLI")
     client = await local(server)
     shell = client.shell()
     root = server.home / "cli-project"
     root.mkdir()
-    args = [BOT, "new", "--project", str(root), "--title", "From the CLI", "hello"]
+    args = [server.cli, "new", "--project", str(root), "--title", "From the CLI", "hello"]
     run = await asyncio.to_thread(subprocess.run, args, env=server.env, capture_output=True, text=True, check=True)
     out = run.stdout
     id = out.split()[-1]
@@ -235,7 +251,11 @@ async def test_views_go_stale_when_botd_stops_and_come_back_live(server):
     client = await local(server)
     project = await new_project(client, server, "restart")
     thread = await create_thread(client, project, "Restart")
-    turn = await send(client, thread, "hello")
+    turn = command_id()
+    cid = command_id()
+    body = message(thread, turn, "hello")
+    original = await client.command(body, id=cid)
+    assert original["result"] == "accepted"
     shell = client.shell()
     transcript = client.thread(thread)
     await transcript.until(settled(turn))
@@ -247,9 +267,12 @@ async def test_views_go_stale_when_botd_stops_and_come_back_live(server):
     assert transcript.value.thread, "a stale view stays readable"
     await asyncio.to_thread(server.start)
     await shell.until(lambda s: any(t["id"] == thread for t in s["threads"]), live=True)
+    assert await client.command(body, id=cid) == original
     turn2 = await send(client, thread, "again")
     after = await transcript.until(settled(turn2))
-    assert len(after.thread["turns"]) == 2
+    assert [t["id"] for t in after.thread["turns"]] == [turn, turn2]
+    fresh = await client.thread(thread).until(settled(turn2))
+    assert normal(after.stream) == normal(fresh.stream)
     client.close()
 
 

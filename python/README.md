@@ -27,13 +27,13 @@ The client is built on `asyncio`. Frames are plain dicts, typed as `TypedDict`s 
 
 ```python
 await botd.connect(host="nas")  # [hosts.nas] in config.toml
-await botd.connect(routes=[{"kind": "bridge", "command": ["ssh", "nas", "bot", "bridge"]}])
+await botd.connect(routes=[{"kind": "bridge", "command": ["ssh", "nas", "botd", "bridge"]}])
 await botd.connect(routes=[{"kind": "socket", "path": "/run/user/1000/botd/server.sock"}])
 ```
 
 A `bridge` route runs a command and uses its standard input and output as the connection, so botd on another machine is reachable over SSH or Tailscale SSH. `tcp` routes are skipped until botd listens on TCP.
 
-The client starts nothing you did not ask for. To start botd when a socket route finds none, pass the command: `botd.connect(autostart=["botd"])`.
+For older split binaries use `bot bridge` and start the daemon with bare `botd`. The client starts nothing you did not ask for. To start botd when a socket route finds none, pass the command: `botd.connect(autostart=["botd", "serve"])`.
 
 Once connected, the client stays connected: it answers heartbeats, reconnects with capped, jittered backoff, and resubscribes every open view. `client.status` and `client.on_status()` say where it stands.
 
@@ -70,3 +70,7 @@ Every failure is a `BotdError` with a `code`: the protocol's error codes, and `u
 ## Types
 
 `botd.types` is generated from botd's JSON Schema at the commit in [`../protocol/SOURCE`](../protocol/SOURCE). `python scripts/protocol.py` regenerates it.
+
+## Integration tests
+
+With PostgreSQL 16 or newer installed, run `BOTD_BIN=/path/to/botd uv run pytest tests/test_botd.py` as a non-root user. The fixture starts `botd serve` in a temporary home and runs `botd new` against its local socket. For the split binaries at the pinned protocol revision, also set `BOT_BIN=/path/to/bot`. The tests use the [recorded Claude turns](../testing/claude/README.md) and check that replaying a command after restart preserves the original result and thread history.
