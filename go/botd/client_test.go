@@ -427,3 +427,78 @@ func TestAnAnswerToAReplacedSubscribeDoesNotMarkTheViewLive(t *testing.T) {
 		t.Fatalf("live at %v, before the new snapshot arrived", s)
 	}
 }
+
+func TestThreadResumeRequiresTheSameLogAndRole(t *testing.T) {
+	for _, scenario := range []string{"same", "role changed", "log changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := startFake(t)
+			f.highWater = 7
+			f.onFrame = func(c *fakeConn, frame protocol.ClientFrame) {
+				if frame.Type != "request" || frame.Body.Method != "subscribe" {
+					return
+				}
+				c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{"kind": "subscribed", "resumed": false}})
+				c.send(map[string]any{"type": "snapshot", "subscription": frame.Body.Subscription, "sequence": 7, "body": map[string]any{"kind": "thread", "stream": map[string]any{"id": "t", "version": 1}}})
+			}
+			view := connectTo(t, f.routes()...).Thread("t")
+			ctx := testContext(t)
+			if _, err := view.Reached(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			after := make(chan string, 1)
+			f.set(func(f *fakeServer) {
+				switch scenario {
+				case "role changed":
+					f.role = "observer"
+				case "log changed":
+					f.logID = "0190a000-0000-7000-8000-000000000099"
+				}
+				f.onFrame = func(_ *fakeConn, frame protocol.ClientFrame) {
+					if frame.Type == "request" && frame.Body.Method == "subscribe" {
+						after <- string(frame.Body.After)
+					}
+				}
+			})
+			f.conn(1).Close()
+			select {
+			case cursor := <-after:
+				s := view.Get()
+				if scenario == "same" {
+					if cursor != "7" || s.Value == nil || s.Sequence == nil || *s.Sequence != 7 {
+						t.Fatalf("lost resumable view: after=%q snapshot=%+v", cursor, s)
+					}
+				} else if cursor != "" || s.Value != nil || s.Sequence != nil {
+					t.Fatalf("reused old view: after=%q snapshot=%+v", cursor, s)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
+}
+
+func TestRefusedResubscriptionDiscardsTheCachedView(t *testing.T) {
+	f := startFake(t)
+	f.highWater = 4
+	serveShell(f, func() map[string]any { return shellBody(project("01", "private")) }, func() any { return 4 })
+	view := connectTo(t, f.routes()...).Shell()
+	ctx := testContext(t)
+	if _, err := view.Reached(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.set(func(f *fakeServer) {
+		f.onFrame = func(c *fakeConn, frame protocol.ClientFrame) {
+			if frame.Type == "request" && frame.Body.Method == "subscribe" {
+				c.send(map[string]any{"type": "error", "id": frame.ID, "code": "forbidden", "message": "Access revoked."})
+			}
+		}
+	})
+	f.conn(1).Close()
+	_, err := view.Until(ctx, func(Snapshot[protocol.ShellSnapshot]) bool { return false })
+	wantCode(t, err, "failed")
+	if s := view.Get(); s.Value != nil || s.Sequence != nil || s.Err != "Access revoked." {
+		t.Fatalf("refused view: %+v", s)
+	}
+	_, err = view.Until(ctx, func(Snapshot[protocol.ShellSnapshot]) bool { return true })
+	wantCode(t, err, "failed")
+}

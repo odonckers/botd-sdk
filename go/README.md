@@ -49,7 +49,7 @@ Once connected, the client stays connected: it sends heartbeats, reconnects with
 
 `client.Shell()` follows projects, sessions, bots, tasks and the decision queue. `client.Thread(id)` follows one thread: its latest turns, every event after, and the text still streaming, as a `ThreadState`.
 
-`view.Get()` returns a `Snapshot`: the `Value` (nil until the first snapshot), the `Sync` state (`Syncing`, `Live`, `Stale` or `Failed`) and the `Sequence` folded in. A stale view keeps its last value. `view.Changed()` returns a channel that closes on the next change. `view.Until(ctx, ready)` waits for a condition, and `view.Reached(ctx, answer.Through)` waits until a command's effect is in the view. `view.Close()` ends the subscription.
+`view.Get()` returns a `Snapshot`: the `Value` (nil until the first snapshot), the `Sync` state (`Syncing`, `Live`, `Stale` or `Failed`) and the `Sequence` folded in. A stale view keeps its last value during a disconnect. If the role or log changes on reconnect, the client clears the cached value and sequence before reporting a connected status and requests a fresh snapshot. A failed subscription also clears both. `view.Changed()` returns a channel that closes on the next change. `view.Until(ctx, ready)` waits for a condition, and `view.Reached(ctx, answer.Through)` waits until a command's effect is in the view. `view.Close()` ends the subscription.
 
 A view folds each event into the snapshot it started from. When an event does not follow the last one, the server asks for a resync, or an inbox or decision event arrives, the view takes a fresh snapshot. Values are never changed in place, so a value you hold stays as it was.
 

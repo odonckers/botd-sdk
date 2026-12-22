@@ -104,6 +104,7 @@ type Client struct {
 	status        Status
 	statusChanged chan struct{}
 	logID         protocol.LogId
+	role          protocol.Role
 	lastHello     *protocol.ServerHello
 	nextCall      protocol.CallId
 	nextWire      protocol.SubscriptionId
@@ -415,7 +416,12 @@ func subscribeOn[T any](c *Client, m mirror[T], session <-chan struct{}) *View[T
 	})
 	s.close = view.Close
 	s.setSync = func(sync Sync, err string) {
-		view.set(func(n *Snapshot[T]) { n.Sync, n.Err = sync, err })
+		view.set(func(n *Snapshot[T]) {
+			n.Sync, n.Err = sync, err
+			if sync == Failed {
+				n.Value, n.Sequence = nil, nil
+			}
+		})
 	}
 	// forget drops the view's cursor, and its value too when clear is set.
 	s.forget = func(clear bool) {

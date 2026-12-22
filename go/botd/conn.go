@@ -144,20 +144,18 @@ func (c *Client) hello(ctx context.Context, l *link) (*conn, error) {
 func (c *Client) attach(live *conn) {
 	hello := live.hello
 	c.live = live
-	// State from another log, or from past this log's end, is not this
-	// server's.
+	changed := c.logID != hello.LogID || c.role != hello.Role
 	var high protocol.Sequence
 	if hello.HighWater != nil {
 		high = *hello.HighWater
 	}
 	for s := range c.subs {
 		seq, _ := s.sequence()
-		otherLog := c.logID != "" && c.logID != hello.LogID
-		if otherLog || (seq != nil && *seq > high) {
+		if changed || (seq != nil && *seq > high) {
 			s.forget(true)
 		}
 	}
-	c.logID = hello.LogID
+	c.logID, c.role = hello.LogID, hello.Role
 	c.lastHello = &hello
 	c.setStatus(Status{State: Connected, Hello: &hello, Route: live.link.describe})
 	go c.write(live)
