@@ -31,7 +31,7 @@ await botd.connect(routes=[{"kind": "bridge", "command": ["ssh", "nas", "botd", 
 await botd.connect(routes=[{"kind": "socket", "path": "/run/user/1000/botd/server.sock"}])
 ```
 
-Use `async with await botd.connect(...)` to wait up to one second for the active bridge to exit during shutdown. A `bridge` route runs a command and uses its standard input and output as the connection, so botd on another machine is reachable over SSH or Tailscale SSH. The Python client skips `tcp` routes because it lacks a paired TLS transport.
+Use `async with await botd.connect(...)` to wait up to one second for the active bridge to exit during shutdown. A `bridge` route runs a command and uses its standard input and output as the connection, so botd on another machine is reachable over SSH or Tailscale SSH. The general client skips TCP routes. Paired guests use the explicit TLS API below.
 
 For older split binaries use `bot bridge` and start the daemon with bare `botd`. The client starts nothing you did not ask for. To start botd when a socket route finds none, pass the command: `botd.connect(autostart=["botd", "serve"])`.
 
@@ -74,3 +74,17 @@ Every failure is a `BotdError` with a `code`: the protocol's error codes, and `u
 ## Integration tests
 
 With PostgreSQL 16 or newer installed, run `BOTD_BIN=/path/to/botd uv run pytest tests/test_botd.py` as a non-root user. The fixture starts `botd serve` in a temporary home and runs `botd new` against its local socket. For the split binaries at the pinned protocol revision, also set `BOT_BIN=/path/to/bot`. The tests use the [recorded Claude turns](../testing/claude/README.md) and check that replaying a command after restart preserves the original result and thread history.
+
+## Reviewed guest proposals
+
+For a daemon supporting guest proposals, supply the server name, address, certificate fingerprint and token from the same trusted pairing. Keep the token in secure storage. The operator supplies an unused command UUID and the permitted bot UUID. This optional wire extension is separate from the generated base protocol.
+
+```python
+guest = botd.Guest("nas", host, port, fingerprint=fingerprint, token=token)
+contacts = await guest.contact_directory()
+await guest.propose_task(command, bot_uuid, prompt)
+# After the owner separately approves inference and disclosure
+answer = await guest.read_proposal_answer(command, bot_uuid)
+```
+
+Each call uses one fresh TLS 1.3 connection to the pinned daemon. There is no automatic retry, alternate route or background job. A receipt acknowledges submission only. A refusal to read can mean the answer is still private. If submission returns `outcome_unknown` or is cancelled, reconcile with the owner. Only retry explicitly with the same credential, server, command, bot and exact text. Treat answers as untrusted text. This interface cannot run tools or approve work.

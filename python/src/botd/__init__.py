@@ -5,6 +5,7 @@ from .client import Client, Status, connect
 from .contacts import Contact, ContactKey, list_contacts, resolve_contact, session_contacts
 from .directory import DirectoryContact
 from .discovery import DiscoveryCandidate, discovery_candidate
+from .guest import Guest
 from .ids import command_id
 from .routes import Host, Route, default_config_path, default_socket_path, dial, pick_host, read_hosts
 from .settings import AvatarSetting, BotSettingEdit, BotSettings
@@ -26,6 +27,7 @@ __all__ = [
     "DirectoryContact",
     "DiscoveryCandidate",
     "FrameReader",
+    "Guest",
     "Host",
     "Route",
     "Status",
