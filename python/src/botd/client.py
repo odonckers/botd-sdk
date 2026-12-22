@@ -160,7 +160,7 @@ class Client:
         self._autostart = autostart
         self._live: _Live | None = None
         self._status = Status("connecting")
-        self._scope: tuple[int, str, str, str] | None = None
+        self._scope: tuple[int, str, str, str, str] | None = None
         self._generation = 0
         self._hello: dict[str, Any] | None = None
         self._next_call = 1
@@ -326,10 +326,9 @@ class Client:
     ) -> dict[str, Any]:
         """Sends a command under a new version 7 command id, or under `id`.
 
-        When the connection drops before the answer, or the server answers `unavailable`, it
-        waits and sends the command again under the same id, so the server runs it once. After
-        `retry_for` seconds it raises `outcome_unknown`, whose `command_id` is the id to send it
-        again under.
+        When the connection drops before the answer, or the server answers `unavailable`,
+        it retries with the same id while the original route, server, role and log still match.
+        A change or expired deadline returns `outcome_unknown` with the original `command_id`.
         """
         cid = id or command_id()
         until = time.monotonic() + retry_for
@@ -519,8 +518,8 @@ class Client:
         hello = live.hello
         self._directory_session = object()
         self._live = live
-        scope = (live.route, hello["server"], hello["log_id"], hello["role"])
-        changed = self._scope != scope
+        scope = (live.route, live.link.describe, hello["server"], hello["log_id"], hello["role"])
+        changed = self._scope != scope or hello["role"] not in ("operator", "observer", "agent")
         if changed:
             self._generation += 1
         self._scope = scope

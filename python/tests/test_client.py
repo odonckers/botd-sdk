@@ -395,3 +395,16 @@ async def test_no_retry_after_route_failover_even_with_matching_hello(fake):
             assert not backup.conns[0].frames
     finally:
         await backup.stop()
+
+
+async def test_refused_hello_purges_stale_state_before_status_notification(fake):
+    serve_shell(fake, lambda: EMPTY, lambda: 7)
+    async with await botd.connect(routes=socket(fake)) as client, asyncio.timeout(3):
+        view = client.shell()
+        await view.reached(7)
+        denied = asyncio.Event()
+        client.on_status(lambda s: denied.set() if s.state == "disconnected" and s.reason == "denied" else None)
+        fake.refuse_hello = True
+        fake.conns[0].drop()
+        await denied.wait()
+        assert view.value is None and view.sequence is None
