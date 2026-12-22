@@ -461,3 +461,26 @@ test("a reconnect after the deadline does not resend the command", { timeout: 30
   await assert.rejects(client.request({ method: "describe_server" }), /No\./);
   assert.equal(sends, 1);
 });
+
+test("a refused hello invalidates stale data before notifying listeners", { timeout: 3000 }, async (t) => {
+  const f = await fake();
+  serveShell(
+    f,
+    () => emptyShell,
+    () => 7,
+  );
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  t.after(() => client.close());
+  const view = client.shell();
+  await view.reached(7);
+  const denied = new Promise<void>((resolve) => {
+    client.onStatus((s) => {
+      if (s.state === "disconnected" && s.reason === "denied") resolve();
+    });
+  });
+  f.refuseHello = true;
+  f.conns[0]!.socket.destroy();
+  await denied;
+  assert.equal(view.value, undefined);
+  assert.equal(view.sequence, undefined);
+});

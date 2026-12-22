@@ -536,7 +536,7 @@ export class Client {
       log: hello.log_id,
       role: hello.role,
     };
-    const changed = !isDeepStrictEqual(this.#scope, scope);
+    const changed = !["operator", "observer", "agent"].includes(hello.role) || !isDeepStrictEqual(this.#scope, scope);
     if (changed) this.#scope = scope;
     for (const sub of this.#subs) {
       const ahead = (sub.view.sequence ?? 0) > (hello.high_water ?? 0);
@@ -615,6 +615,10 @@ export class Client {
         this.#attach(live);
       } catch (error) {
         if (this.#closed) return;
+        if (error instanceof BotdError && ["forbidden", "unauthenticated"].includes(error.code)) {
+          this.#scope = undefined;
+          for (const sub of this.#subs) sub.view._set({ value: undefined, sequence: undefined });
+        }
         this.#setStatus({ state: "disconnected", reason: (error as Error).message });
         this.#schedule();
       }
