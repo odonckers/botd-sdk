@@ -73,6 +73,7 @@ final class FakeServer: @unchecked Sendable {
     private let lock = NSLock()
     private var conns: [FakeConn] = []
     var logID = "0190a000-0000-7000-8000-000000000000"
+    var serverName = "fake"
     var role = "operator"
     var highWater: Int64?
     var heartbeatMs: Int64 = 10000
@@ -104,7 +105,7 @@ final class FakeServer: @unchecked Sendable {
                             return
                         }
                         let high = lock.locked { highWater }.map { #","high_water":\#($0)"# } ?? ""
-                        conn.send(#"{"type":"hello","protocol":1,"server":"fake","log_id":"\#(logID)"\#(high),"role":"\#(role)","heartbeat_ms":\#(heartbeatMs)}"#)
+                        conn.send(#"{"type":"hello","protocol":1,"server":"\#(serverName)","log_id":"\#(logID)"\#(high),"role":"\#(role)","heartbeat_ms":\#(heartbeatMs)}"#)
                         lock.locked { conns.append(conn) }
                         continue
                     }

@@ -1,7 +1,6 @@
-// Runs the client against a real botd server, next to botd's own `bot` CLI,
-// built from the commit whose schema ../protocol/ holds.
-//
-//   BOTD_BIN=/path/to/botd BOT_BIN=/path/to/bot swift test
+// Runs the client against a real botd server and CLI.
+//   BOTD_BIN=/path/to/botd swift test -j 2
+// For split binaries, also set BOT_BIN=/path/to/bot.
 //
 // Skipped when BOTD_BIN is unset. The server runs in a temporary home, with
 // testing/claude standing in for Claude Code: it replays recorded turns, so
@@ -35,8 +34,14 @@ final class Botd: @unchecked Sendable {
     /// Starts a server, or skips the test when BOTD_BIN is unset.
     static func start() throws -> Botd {
         let environment = ProcessInfo.processInfo.environment
-        guard let botd = environment["BOTD_BIN"], let bot = environment["BOT_BIN"] else {
-            throw XCTSkip("BOTD_BIN and BOT_BIN are not set.")
+        guard let botd = environment["BOTD_BIN"] else {
+            throw XCTSkip("BOTD_BIN is not set.")
+        }
+        let bot = environment["BOT_BIN"] ?? botd
+        let standIn = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../testing/claude").standardizedFileURL.path
+        guard FileManager.default.isExecutableFile(atPath: standIn + "/claude") else {
+            throw BotdError(.unreachable, "Missing Claude test fixture.")
         }
         // A short path: a Unix socket's path holds at most 104 bytes on macOS.
         var template = Array("/tmp/botd-swift-XXXXXX".utf8CString)
@@ -50,8 +55,6 @@ final class Botd: @unchecked Sendable {
         try files.createDirectory(atPath: "\(home)/config/botd", withIntermediateDirectories: false)
         try "[server]\nlisten = [\"127.0.0.1:0\"]\n".write(
             toFile: "\(home)/config/botd/config.toml", atomically: true, encoding: .utf8)
-        let standIn = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../../testing/claude").standardizedFileURL.path
         let env = [
             "PATH": "\(standIn):\(environment["PATH"] ?? "/usr/bin:/bin")",
             "HOME": home,
@@ -63,11 +66,13 @@ final class Botd: @unchecked Sendable {
         ]
         let process = Process()
         process.executableURL = URL(fileURLWithPath: botd)
+        if bot == botd { process.arguments = ["serve"] }
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
         try process.run()
         let server = Botd(home: home, env: env, bot: bot, process: process)
-        for _ in 0..<300 where !files.fileExists(atPath: server.socket) {
+        for _ in 0..<300 {
+            if files.fileExists(atPath: server.socket) || !process.isRunning { break }
             Thread.sleep(forTimeInterval: 0.1)
         }
         guard files.fileExists(atPath: server.socket) else {
@@ -344,7 +349,12 @@ final class BotdTests: XCTestCase {
                 throw BotdError(.closed, "no status")
             }
             XCTAssertEqual(down.code, .unauthenticated)
-            _ = try await within { try await shell.until { _, v in v.sync == .stale } }
+            XCTAssertEqual(shell.sync, .failed)
+            XCTAssertNil(shell.value)
+            XCTAssertNil(shell.state.sequence)
+            XCTAssertEqual(view.sync, .failed)
+            XCTAssertNil(view.value)
+            XCTAssertNil(view.state.sequence)
             await client.close()
         }
 

@@ -2,6 +2,7 @@
 comes back to another log."""
 
 import asyncio
+import os
 import re
 import sys
 from pathlib import Path
@@ -249,11 +250,15 @@ async def test_an_answer_to_a_replaced_subscribe_does_not_mark_the_view_live(fak
     client.close()
 
 
-async def test_a_bridge_route_uses_a_commands_standard_input_and_output(fake):
-    client = await botd.connect(routes=[{"kind": "bridge", "command": [sys.executable, BRIDGE, fake.path]}])
-    assert client.hello["server"] == "fake"
-    assert "bridge.py" in client.status.route
-    client.close()
+async def test_a_bridge_route_uses_a_commands_standard_input_and_output(fake, tmp_path):
+    pid_file = tmp_path / "bridge.pid"
+    command = [sys.executable, BRIDGE, fake.path, str(pid_file)]
+    async with await botd.connect(routes=[{"kind": "bridge", "command": command}]) as client:
+        assert client.hello["server"] == "fake"
+        assert "bridge.py" in client.status.route
+        pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 async def test_a_bridge_that_fails_says_why():
@@ -294,3 +299,112 @@ async def test_an_autostart_command_that_cannot_run_is_unreachable(fake):
             routes=[{"kind": "socket", "path": f"{fake.dir}/none.sock"}], autostart=[f"{fake.dir}/no-botd"]
         )
     assert error.value.code == "unreachable" and "Cannot run" in error.value.message
+
+
+@pytest.mark.parametrize("role", ["operator", "observer"])
+async def test_reconnecting_thread_only_resumes_with_the_same_role(fake, role):
+    fake.high_water = 7
+    subscriptions = []
+
+    def on_frame(conn, frame):
+        if frame["type"] != "request" or frame["body"]["method"] != "subscribe":
+            return
+        body = frame["body"]
+        subscriptions.append(body)
+        resumed = "after" in body
+        conn.send({"type": "response", "id": frame["id"], "body": {"kind": "subscribed", "resumed": resumed}})
+        if not resumed:
+            conn.send(
+                {
+                    "type": "snapshot",
+                    "subscription": body["subscription"],
+                    "sequence": 7,
+                    "body": {"kind": "thread", "stream": {"id": "t", "version": 1}},
+                }
+            )
+
+    fake.on_frame = on_frame
+    async with await botd.connect(routes=socket(fake)) as client, asyncio.timeout(3):
+        view = client.thread("t")
+        await view.reached(7)
+        at_connect = []
+        client.on_status(lambda status: at_connect.append(view.value) if status.state == "connected" else None)
+        fake.role = role
+        fake.conns[0].drop()
+        await view.until(lambda _: len(subscriptions) == 2, live=True)
+        if role == "observer":
+            assert at_connect == [None]
+            assert "after" not in subscriptions[1]
+        else:
+            assert at_connect[0] is not None
+            assert subscriptions[1]["after"] == 7
+
+
+async def test_refused_resubscription_clears_cached_data_even_if_role_is_unchanged(fake):
+    fake.high_water = 4
+    serve_shell(fake, lambda: {**EMPTY, "projects": [project("01", "private")]}, lambda: 4)
+    async with await botd.connect(routes=socket(fake)) as client, asyncio.timeout(3):
+        view = client.shell()
+        await view.reached(4)
+        fake.on_frame = lambda conn, frame: conn.send(
+            {"type": "error", "id": frame["id"], "code": "forbidden", "message": "Access revoked."}
+        )
+        fake.conns[0].drop()
+        with pytest.raises(RuntimeError, match="Access revoked"):
+            await view.until(lambda _: False)
+        assert view.value is None
+        assert view.sequence is None
+        with pytest.raises(RuntimeError, match="Access revoked"):
+            await view.until(lambda _: True)
+
+
+@pytest.mark.parametrize(("attribute", "new_value"), [("name", "other"), ("role", "observer")])
+async def test_no_command_replay_on_changed_authority(fake, attribute, new_value):
+    deliveries = []
+
+    def on_frame(conn, frame):
+        if frame["type"] != "request":
+            return
+        deliveries.append(frame["body"]["command_id"])
+        if len(deliveries) == 1:
+            setattr(fake, attribute, new_value)
+            conn.drop()
+        else:
+            conn.send({"type": "response", "id": frame["id"], "body": {"kind": "capture_stored"}})
+
+    fake.on_frame = on_frame
+    async with await botd.connect(routes=socket(fake)) as client:
+        cid = botd.command_id()
+        with pytest.raises(BotdError) as error:
+            await client.command({"method": "capture", "text": "once"}, id=cid, retry_for=2)
+        assert error.value.code == "outcome_unknown" and error.value.command_id == cid
+        assert deliveries == [cid]
+
+
+async def test_no_retry_after_route_failover_even_with_matching_hello(fake):
+    from .fake import FakeServer
+
+    backup = await FakeServer().start()
+    try:
+        fake.on_frame = lambda conn, frame: asyncio.create_task(fake.stop())
+        async with await botd.connect(routes=socket(fake) + socket(backup)) as client:
+            with pytest.raises(BotdError) as error:
+                await client.command({"method": "capture", "text": "once"}, retry_for=2)
+            assert error.value.code == "outcome_unknown"
+            assert len(backup.conns) == 1
+            assert not backup.conns[0].frames
+    finally:
+        await backup.stop()
+
+
+async def test_refused_hello_purges_stale_state_before_status_notification(fake):
+    serve_shell(fake, lambda: EMPTY, lambda: 7)
+    async with await botd.connect(routes=socket(fake)) as client, asyncio.timeout(3):
+        view = client.shell()
+        await view.reached(7)
+        denied = asyncio.Event()
+        client.on_status(lambda s: denied.set() if s.state == "disconnected" and s.reason == "denied" else None)
+        fake.refuse_hello = True
+        fake.conns[0].drop()
+        await denied.wait()
+        assert view.value is None and view.sequence is None

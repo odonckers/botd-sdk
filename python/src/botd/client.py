@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import random
 import time
 from collections.abc import Callable
@@ -118,6 +119,7 @@ class _Live:
     last_sent: float
     last_heard: float
     reader: FrameReader
+    route: int
     early: list[dict] = field(default_factory=list)
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
 
@@ -153,12 +155,13 @@ class Client:
     pass `autostart`. Use `connect()` to make one."""
 
     def __init__(self, routes: list[Route], name: str, autostart: list[str] | None) -> None:
-        self._routes = routes
+        self._routes = copy.deepcopy(routes)
         self._name = name
         self._autostart = autostart
         self._live: _Live | None = None
         self._status = Status("connecting")
-        self._log_id: str | None = None
+        self._scope: tuple[int, str, str, str, str] | None = None
+        self._generation = 0
         self._hello: dict[str, Any] | None = None
         self._next_call = 1
         self._next_wire = 1
@@ -173,7 +176,12 @@ class Client:
         return self
 
     async def __aexit__(self, *_: object) -> None:
+        live = self._live
         self.close()
+        if live and live.link.process:
+            # A descendant of the bridge may still hold a pipe open.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(live.link.process.wait(), 1)
 
     @property
     def status(self) -> Status:
@@ -318,10 +326,9 @@ class Client:
     ) -> dict[str, Any]:
         """Sends a command under a new version 7 command id, or under `id`.
 
-        When the connection drops before the answer, or the server answers `unavailable`, it
-        waits and sends the command again under the same id, so the server runs it once. After
-        `retry_for` seconds it raises `outcome_unknown`, whose `command_id` is the id to send it
-        again under.
+        When the connection drops before the answer, or the server answers `unavailable`,
+        it retries with the same id while the original route, server, role and log still match.
+        A change or expired deadline returns `outcome_unknown` with the original `command_id`.
         """
         cid = id or command_id()
         until = time.monotonic() + retry_for
@@ -329,19 +336,24 @@ class Client:
 
         def unknown() -> BotdError:
             return BotdError(
-                "outcome_unknown", f"botd did not answer command {cid}. Send it again under the same id.", cid
+                "outcome_unknown",
+                f"botd did not answer command {cid}. Check its outcome on the original server before retrying with that id.",
+                cid,
             )
 
         # Another log has no record of the id, so a retry there could run the command twice.
-        log = self._log_id
+        generation = self._generation
         attempt = 0
         while True:
             try:
-                if self._log_id != log:
+                if self._generation != generation:
                     raise unknown()
                 left = until - time.monotonic()
                 try:
-                    return await asyncio.wait_for(self.request(request), max(left, 0))
+                    if left <= 0:
+                        raise unknown()
+                    async with asyncio.timeout(left):
+                        return await self.request(request)
                 except TimeoutError:
                     raise unknown() from None
             except BotdError as error:
@@ -428,9 +440,9 @@ class Client:
     async def _open(self) -> _Live:
         """Tries each route in order, and says hello on the first that answers."""
         reasons = []
-        for route in self._routes:
+        for index, route in enumerate(self._routes):
             try:
-                return await self._hello_on(await self._dial(route))
+                return await self._hello_on(await self._dial(route), index)
             except BotdError as error:
                 if error.code not in ("unreachable", "closed"):
                     raise
@@ -468,7 +480,7 @@ class Client:
                         "unreachable", f"Started `{' '.join(command)}`, but nothing answered at {path}."
                     ) from None
 
-    async def _hello_on(self, link: Link) -> _Live:
+    async def _hello_on(self, link: Link, index: int) -> _Live:
         try:
             link.writer.write(encode_frame({"type": "hello", "protocol": PROTOCOL, "client": self._name}))
             await link.writer.drain()
@@ -500,19 +512,21 @@ class Client:
             link.close()
             raise BotdError("malformed", f"botd answered the hello with {first.get('type')}.")
         now = time.monotonic()
-        return _Live(link, first, now, now, now, reader, early=frames)
+        return _Live(link, first, now, now, now, reader, index, early=frames)
 
     def _attach(self, live: _Live) -> None:
         hello = live.hello
         self._directory_session = object()
         self._live = live
-        # State from another log, or from past this log's end, is not this server's.
-        for sub in self._subs:
-            other_log = self._log_id is not None and self._log_id != hello["log_id"]
+        scope = (live.route, live.link.describe, hello["server"], hello["log_id"], hello["role"])
+        changed = self._scope != scope or hello["role"] not in ("operator", "observer", "agent")
+        if changed:
+            self._generation += 1
+        self._scope = scope
+        for sub in list(self._subs):
             ahead = (sub.view.sequence or 0) > (hello.get("high_water") or 0)
-            if other_log or ahead:
+            if changed or ahead:
                 sub.view._set(value=None, sequence=None)
-        self._log_id = hello["log_id"]
         self._hello = hello
         live.tasks.append(asyncio.ensure_future(self._read(live)))
         live.tasks.append(asyncio.ensure_future(self._beat(live)))
@@ -600,6 +614,10 @@ class Client:
             except BotdError as error:
                 if self._closed:
                     return
+                if error.code in ("forbidden", "unauthenticated"):
+                    self._generation += 1
+                    for sub in list(self._subs):
+                        sub.view._set(value=None, sequence=None)
                 self._set_status(Status("disconnected", reason=error.message))
                 self._schedule()
                 return
@@ -680,7 +698,7 @@ class Client:
             sub = self._current(pending)
             if sub:
                 sub.wire = None
-                sub.view._set(sync="failed", error=frame["message"])
+                sub.view._set(value=None, sequence=None, sync="failed", error=frame["message"])
         elif kind == "snapshot":
             sub = self._sub_of(frame["subscription"])
             if not sub:

@@ -17,11 +17,12 @@ import (
 // answers.
 func (c *Client) open(ctx context.Context) (*conn, error) {
 	var reasons []string
-	for _, route := range c.routes {
+	for index, route := range c.routes {
 		l, err := c.dial(ctx, route)
 		if err == nil {
 			var live *conn
 			if live, err = c.hello(ctx, l); err == nil {
+				live.route = index
 				return live, nil
 			}
 		}
@@ -140,24 +141,35 @@ func (c *Client) hello(ctx context.Context, l *link) (*conn, error) {
 	}, nil
 }
 
+// setScope wakes retries even if the next connection matches the old one.
+// The caller holds c.mu.
+func (c *Client) setScope(scope *connectionScope) {
+	if c.scopeExpired != nil {
+		close(c.scopeExpired)
+	}
+	c.scope, c.scopeExpired = scope, make(chan struct{})
+}
+
 // attach makes live the current connection. The caller holds c.mu.
 func (c *Client) attach(live *conn) {
 	hello := live.hello
 	c.live = live
-	// State from another log, or from past this log's end, is not this
-	// server's.
+	scope := connectionScope{live.route, live.link.describe, hello.Server, hello.LogID, hello.Role}
+	known := hello.Role == protocol.RoleOperator || hello.Role == protocol.RoleObserver || hello.Role == protocol.RoleAgent
+	changed := c.scope == nil || *c.scope != scope || !known
+	if changed {
+		c.setScope(&scope)
+	}
 	var high protocol.Sequence
 	if hello.HighWater != nil {
 		high = *hello.HighWater
 	}
 	for s := range c.subs {
 		seq, _ := s.sequence()
-		otherLog := c.logID != "" && c.logID != hello.LogID
-		if otherLog || (seq != nil && *seq > high) {
+		if changed || (seq != nil && *seq > high) {
 			s.forget(true)
 		}
 	}
-	c.logID = hello.LogID
 	c.lastHello = &hello
 	c.setStatus(Status{State: Connected, Hello: &hello, Route: live.link.describe})
 	go c.write(live)
@@ -298,6 +310,12 @@ func (c *Client) schedule() {
 				live.link.close()
 			}
 		case err != nil:
+			if IsCode(err, "forbidden") || IsCode(err, "unauthenticated") {
+				c.setScope(nil)
+				for s := range c.subs {
+					s.forget(true)
+				}
+			}
 			c.setStatus(Status{State: Disconnected, Reason: err.Error()})
 			c.schedule()
 		default:
@@ -306,8 +324,8 @@ func (c *Client) schedule() {
 	})
 }
 
-// waitConnected returns once connected, or when ctx ends.
-func (c *Client) waitConnected(ctx context.Context) {
+// waitConnected stops waiting if the command's scope expires.
+func (c *Client) waitConnected(ctx context.Context, expired <-chan struct{}) {
 	for {
 		c.mu.Lock()
 		connected, changed := c.live != nil, c.statusChanged
@@ -317,6 +335,8 @@ func (c *Client) waitConnected(ctx context.Context) {
 		}
 		select {
 		case <-changed:
+		case <-expired:
+			return
 		case <-ctx.Done():
 			return
 		}
@@ -355,14 +375,19 @@ func (c *Client) queue(data []byte) {
 	}
 }
 
-func (c *Client) call(ctx context.Context, body protocol.RequestBody) (protocol.ResponseBody, error) {
-	r, err := c.exchange(ctx, body, nil)
-	return r.body, err
-}
-
 // exchange keeps the original reply for methods newer than the generated schema.
 func (c *Client) exchange(ctx context.Context, body any, session <-chan struct{}) (reply, error) {
+	return c.exchangeOn(ctx, body, session, nil)
+}
+
+var errScopeChanged = errorf("outcome_unknown", "Connection changed before retry.")
+
+func (c *Client) exchangeOn(ctx context.Context, body any, session <-chan struct{}, scope *connectionScope) (reply, error) {
 	c.mu.Lock()
+	if scope != nil && c.scope != scope {
+		c.mu.Unlock()
+		return reply{}, errScopeChanged
+	}
 	if c.closed {
 		c.mu.Unlock()
 		return reply{}, errorf("not_connected", "The client is closed.")

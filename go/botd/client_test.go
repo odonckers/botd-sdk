@@ -140,43 +140,42 @@ func TestARefusalIsAnErrorWithTheProtocolsCode(t *testing.T) {
 
 func TestAViewGoesStaleWhenTheLinkDropsThenLiveFromAFreshSnapshot(t *testing.T) {
 	f := startFake(t)
-	var mu sync.Mutex
-	shell, seq := shellBody(project("01", "one")), 3
-	serveShell(f, func() map[string]any { mu.Lock(); defer mu.Unlock(); return shell },
-		func() any { mu.Lock(); defer mu.Unlock(); return seq })
+	ctx := testContext(t)
+	// Hold the replacement snapshot until the stale state has been observed.
+	resume := make(chan struct{})
+	var snapshots atomic.Int32
+	serveShell(f, func() map[string]any {
+		if snapshots.Load() == 1 {
+			return shellBody(project("01", "one"))
+		}
+		return shellBody(project("01", "one"), project("02", "two"))
+	}, func() any {
+		if snapshots.Add(1) == 1 {
+			return 3
+		}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+		return 5
+	})
 	client := connectTo(t, f.routes()...)
 	view := client.Shell()
-	ctx := testContext(t)
 	if _, err := view.Until(ctx, func(s Snapshot[protocol.ShellSnapshot]) bool { return len(s.Value.Projects) == 1 }); err != nil {
 		t.Fatal(err)
 	}
-	var syncs []Sync
-	var seen sync.WaitGroup
-	seen.Add(1)
-	go func() {
-		defer seen.Done()
-		for {
-			changed := view.Changed()
-			<-changed
-			now := view.Get()
-			syncs = append(syncs, now.Sync)
-			if now.Closed || (now.Sync == Live && len(now.Value.Projects) == 2) {
-				return
-			}
-		}
-	}()
-	mu.Lock()
-	shell, seq = shellBody(project("01", "one"), project("02", "two")), 5
-	mu.Unlock()
 	f.conn(1).Close()
+	_, err := view.Until(ctx, func(s Snapshot[protocol.ShellSnapshot]) bool {
+		return s.Sync == Stale && len(s.Value.Projects) == 1
+	})
+	close(resume)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := view.Until(ctx, func(s Snapshot[protocol.ShellSnapshot]) bool {
 		return s.Sync == Live && len(s.Value.Projects) == 2
 	}); err != nil {
 		t.Fatal(err)
-	}
-	seen.Wait()
-	if !slices.Contains(syncs, Stale) {
-		t.Fatalf("went through %v", syncs)
 	}
 	if s := view.Get().Sequence; s == nil || *s != 5 {
 		t.Fatalf("sequence %v", s)
@@ -425,5 +424,209 @@ func TestAnAnswerToAReplacedSubscribeDoesNotMarkTheViewLive(t *testing.T) {
 	}
 	if s := view.Get().Sequence; s == nil || *s != 9 {
 		t.Fatalf("live at %v, before the new snapshot arrived", s)
+	}
+}
+
+func TestThreadResumeRequiresTheSameScope(t *testing.T) {
+	for _, scenario := range []string{"same", "role changed", "log changed", "server changed", "route changed", "unknown role"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := startFake(t)
+			f.highWater = 7
+			if scenario == "unknown role" {
+				f.role = "future"
+			}
+			f.onFrame = func(c *fakeConn, frame protocol.ClientFrame) {
+				if frame.Type != "request" || frame.Body.Method != "subscribe" {
+					return
+				}
+				c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{"kind": "subscribed", "resumed": false}})
+				c.send(map[string]any{"type": "snapshot", "subscription": frame.Body.Subscription, "sequence": 7, "body": map[string]any{"kind": "thread", "stream": map[string]any{"id": "t", "version": 1}}})
+			}
+			next := f
+			routes := f.routes()
+			if scenario == "route changed" {
+				next = startFake(t)
+				next.highWater = 7
+				routes = append(routes, next.routes()...)
+			}
+			view := connectTo(t, routes...).Thread("t")
+			ctx := testContext(t)
+			if _, err := view.Reached(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			after := make(chan string, 1)
+			if next != f {
+				f.ln.Close()
+			}
+			next.set(func(f *fakeServer) {
+				switch scenario {
+				case "server changed":
+					f.server = "other"
+				case "role changed":
+					f.role = "observer"
+				case "log changed":
+					f.logID = "0190a000-0000-7000-8000-000000000099"
+				}
+				f.onFrame = func(_ *fakeConn, frame protocol.ClientFrame) {
+					if frame.Type == "request" && frame.Body.Method == "subscribe" {
+						after <- string(frame.Body.After)
+					}
+				}
+			})
+			f.conn(1).Close()
+			select {
+			case cursor := <-after:
+				s := view.Get()
+				if scenario == "same" {
+					if cursor != "7" || s.Value == nil || s.Sequence == nil || *s.Sequence != 7 {
+						t.Fatalf("lost resumable view: after=%q snapshot=%+v", cursor, s)
+					}
+				} else if cursor != "" || s.Value != nil || s.Sequence != nil {
+					t.Fatalf("reused old view: after=%q snapshot=%+v", cursor, s)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
+}
+
+func TestRefusedResubscriptionDiscardsTheCachedView(t *testing.T) {
+	f := startFake(t)
+	f.highWater = 4
+	serveShell(f, func() map[string]any { return shellBody(project("01", "private")) }, func() any { return 4 })
+	view := connectTo(t, f.routes()...).Shell()
+	ctx := testContext(t)
+	if _, err := view.Reached(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.set(func(f *fakeServer) {
+		f.onFrame = func(c *fakeConn, frame protocol.ClientFrame) {
+			if frame.Type == "request" && frame.Body.Method == "subscribe" {
+				c.send(map[string]any{"type": "error", "id": frame.ID, "code": "forbidden", "message": "Access revoked."})
+			}
+		}
+	})
+	f.conn(1).Close()
+	_, err := view.Until(ctx, func(Snapshot[protocol.ShellSnapshot]) bool { return false })
+	wantCode(t, err, "failed")
+	if s := view.Get(); s.Value != nil || s.Sequence != nil || s.Err != "Access revoked." {
+		t.Fatalf("refused view: %+v", s)
+	}
+	_, err = view.Until(ctx, func(Snapshot[protocol.ShellSnapshot]) bool { return true })
+	wantCode(t, err, "failed")
+}
+
+func TestLostCommandIsNotRetriedAfterScopeChange(t *testing.T) {
+	for _, change := range []string{"role", "server", "log", "route", "unknown role"} {
+		t.Run(change, func(t *testing.T) {
+			first, fallback := startFake(t), startFake(t)
+			if change == "unknown role" {
+				first.role = "future"
+			}
+			var sent atomic.Int32
+			receive := func(c *fakeConn, frame protocol.ClientFrame) {
+				if frame.Type != "request" {
+					return
+				}
+				if sent.Add(1) == 1 {
+					first.set(func(f *fakeServer) {
+						switch change {
+						case "role":
+							f.role = "observer"
+						case "server":
+							f.server = "other"
+						case "log":
+							f.logID = "0190a000-0000-7000-8000-000000000099"
+						case "route":
+							f.ln.Close()
+						}
+					})
+					c.Close()
+					return
+				}
+				c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{"kind": "capture_stored", "capture": "c", "bot": "b"}})
+			}
+			first.onFrame, fallback.onFrame = receive, receive
+			client := connectTo(t, SocketRoute(first.path), SocketRoute(fallback.path))
+			id := NewCommandID()
+			_, err := client.Command(testContext(t), protocol.RequestBody{Method: "capture", Text: "private"}, CommandOptions{ID: id})
+			if seen := sent.Load(); seen != 1 {
+				t.Fatalf("command sent %d times", seen)
+			}
+			if e := wantCode(t, err, "outcome_unknown"); e.CommandID != id {
+				t.Fatalf("command id %q", e.CommandID)
+			}
+		})
+	}
+}
+
+func TestRefusedHelloEndsCommandRetriesAndDiscardsViews(t *testing.T) {
+	for _, code := range []string{"forbidden", "unauthenticated"} {
+		t.Run(code, func(t *testing.T) {
+			f := startFake(t)
+			f.highWater = 7
+			var sent atomic.Int32
+			cursors := make(chan string, 2)
+			f.onFrame = func(c *fakeConn, frame protocol.ClientFrame) {
+				if frame.Type != "request" {
+					return
+				}
+				switch frame.Body.Method {
+				case "subscribe":
+					cursors <- string(frame.Body.After)
+					c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{"kind": "subscribed", "resumed": false}})
+					c.send(map[string]any{"type": "snapshot", "subscription": frame.Body.Subscription, "sequence": 7, "body": map[string]any{"kind": "thread", "stream": map[string]any{"id": "t", "version": 1}}})
+				case "capture":
+					sent.Add(1)
+					f.set(func(f *fakeServer) { f.refuseHello = code })
+					c.Close()
+				}
+			}
+			client := connectTo(t, f.routes()...)
+			ctx := testContext(t)
+			view := client.Thread("t")
+			if _, err := view.Reached(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			<-cursors
+			id := NewCommandID()
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.Command(ctx, protocol.RequestBody{Method: "capture", Text: "private"}, CommandOptions{ID: id})
+				result <- err
+			}()
+			for {
+				changed := client.StatusChanged()
+				if client.Status().Reason == "Access revoked." {
+					break
+				}
+				select {
+				case <-changed:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			if s := view.Get(); s.Value != nil || s.Sequence != nil {
+				t.Fatalf("view retained after refused hello: %+v", s)
+			}
+			select {
+			case err := <-result:
+				if e := wantCode(t, err, "outcome_unknown"); e.CommandID != id {
+					t.Fatalf("command id %q", e.CommandID)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("command still waiting for a connection after refusal")
+			}
+			_, err := client.Command(ctx, protocol.RequestBody{Method: "capture", Text: "new"}, CommandOptions{})
+			wantCode(t, err, "not_connected")
+			f.set(func(f *fakeServer) { f.refuseHello = "" })
+			if _, err := view.Reached(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if cursor := <-cursors; cursor != "" || sent.Load() != 1 {
+				t.Fatalf("after=%q, sent=%d", cursor, sent.Load())
+			}
+		})
 	}
 }

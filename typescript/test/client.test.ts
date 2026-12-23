@@ -1,6 +1,7 @@
 // The client against a stand-in server: what it does when the link drops,
 // goes silent, or comes back to another log.
 import assert from "node:assert/strict";
+import { renameSync } from "node:fs";
 import { after, test } from "node:test";
 import { BotdError, connect, type ShellSnapshot } from "../src/index.ts";
 import { FakeServer, type FakeConn } from "./fake.ts";
@@ -336,4 +337,150 @@ test("an answer to a subscribe the view has since replaced does not mark it live
   await view.until((_, v) => v.sync === "live" && f.conns.length === 2);
   assert.equal(view.sequence, 9, "live only once the new snapshot arrived");
   client.close();
+});
+
+for (const change of ["role", "log", "server", "route", "neither"]) {
+  test(`thread reconnect when ${change} changes`, { timeout: 3000 }, async (t) => {
+    const f = await fake();
+    const next = change === "route" ? await fake() : f;
+    next.highWater = f.highWater = 7;
+    const commands: string[] = [];
+    const reports: string[] = [];
+    const cursors: (number | null | undefined)[] = [];
+    next.onFrame = f.onFrame = (conn, frame) => {
+      if (frame.type !== "request") return;
+      if (frame.body.method === "capture") {
+        commands.push(frame.body.command_id);
+        if (commands.length === 1) return conn.socket.destroy();
+        return conn.send({ type: "response", id: frame.id, body: { kind: "capture_stored", capture: "c", bot: "b" } });
+      }
+      if (frame.body.method === "report_presence" || frame.body.method === "register_notifier") {
+        reports.push(frame.body.method);
+        const kind = frame.body.method === "report_presence" ? "presence_reported" : "notifier_registered";
+        return conn.send({ type: "response", id: frame.id, body: { kind } });
+      }
+      if (frame.body.method !== "subscribe") return;
+      const { after, subscription } = frame.body;
+      cursors.push(after);
+      conn.send({ type: "response", id: frame.id, body: { kind: "subscribed", resumed: after != null } });
+      if (after == null) {
+        conn.send({
+          type: "snapshot",
+          subscription,
+          sequence: 7,
+          body: { kind: "thread", stream: { id: "t", version: 1 } },
+        });
+      }
+    };
+    const client = await connect({
+      routes: [
+        { kind: "socket", path: f.path },
+        { kind: "socket", path: next.path },
+      ],
+    });
+    t.after(() => client.close());
+    const view = client.thread("t");
+    const original = await view.reached(7);
+    const atConnect: unknown[] = [];
+    client.onStatus((status) => {
+      if (status.state === "connected") atConnect.push([view.value, view.sequence]);
+    });
+    await client.request({ method: "report_presence", presence: "focused", viewing: "t" });
+    await client.request({ method: "register_notifier" });
+    if (change === "route") renameSync(f.path, f.path + ".offline");
+    if (change === "server") f.serverName = "other";
+    if (change === "role") f.role = "observer";
+    if (change === "log") f.logId = "0190a000-0000-7000-8000-000000000099";
+    const id = "0193a000-0000-7000-8000-000000000001";
+    const command = client.command({ method: "capture", text: "private" }, { id });
+    if (change === "neither") await command;
+    else
+      await assert.rejects(
+        command,
+        (e: unknown) => e instanceof BotdError && e.code === "outcome_unknown" && e.commandId === id,
+      );
+    assert.deepEqual(commands, change === "neither" ? [id, id] : [id]);
+    await view.until((_, v) => cursors.length === 2 && v.sync === "live");
+    assert.deepEqual(reports, ["report_presence", "register_notifier"]);
+    assert.deepEqual(atConnect, [change === "neither" ? [original, 7] : [undefined, undefined]]);
+    assert.deepEqual(cursors, [undefined, change === "neither" ? 7 : undefined]);
+  });
+}
+
+test("a refused resubscription clears cached data even with the same role", { timeout: 3000 }, async (t) => {
+  const f = await fake();
+  f.highWater = 4;
+  serveShell(
+    f,
+    () => ({ ...emptyShell, projects: [project("01", "private")] }),
+    () => 4,
+  );
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  t.after(() => client.close());
+  const view = client.shell();
+  await view.reached(4);
+  f.onFrame = (conn, frame) => {
+    if (frame.type === "request" && frame.body.method === "subscribe") {
+      conn.send({ type: "error", id: frame.id, code: "forbidden", message: "Access revoked" });
+    }
+  };
+  f.conns[0]!.socket.destroy();
+  await assert.rejects(
+    view.until(() => false),
+    /Access revoked/,
+  );
+  assert.equal(view.value, undefined);
+  assert.equal(view.sequence, undefined);
+  await assert.rejects(
+    view.until(() => true),
+    /Access revoked/,
+  );
+});
+
+test("a reconnect after the deadline does not resend the command", { timeout: 3000 }, async (t) => {
+  const f = await fake();
+  let sends = 0;
+  f.onFrame = (conn, frame) => {
+    if (frame.type !== "request") return;
+    if (frame.body.method === "capture") {
+      sends++;
+      if (sends === 1) return conn.socket.destroy();
+    }
+    conn.send({ type: "error", id: frame.id, code: "forbidden", message: "No." });
+  };
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  t.after(() => client.close());
+  const now = Date.now;
+  client.onStatus((status) => {
+    if (status.state === "connected") t.mock.method(Date, "now", () => now() + 4000);
+  });
+  await assert.rejects(
+    client.command({ method: "capture", text: "x" }, { retryFor: 2000 }),
+    (e: unknown) => e instanceof BotdError && e.code === "outcome_unknown",
+  );
+  await assert.rejects(client.request({ method: "describe_server" }), /No\./);
+  assert.equal(sends, 1);
+});
+
+test("a refused hello invalidates stale data before notifying listeners", { timeout: 3000 }, async (t) => {
+  const f = await fake();
+  serveShell(
+    f,
+    () => emptyShell,
+    () => 7,
+  );
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  t.after(() => client.close());
+  const view = client.shell();
+  await view.reached(7);
+  const denied = new Promise<void>((resolve) => {
+    client.onStatus((s) => {
+      if (s.state === "disconnected" && s.reason === "denied") resolve();
+    });
+  });
+  f.refuseHello = true;
+  f.conns[0]!.socket.destroy();
+  await denied;
+  assert.equal(view.value, undefined);
+  assert.equal(view.sequence, undefined);
 });

@@ -14,6 +14,8 @@ export class FakeServer {
   readonly dir = mkdtempSync(join(tmpdir(), "botd-sdk-fake-"));
   readonly path = join(this.dir, "s.sock");
   readonly conns: FakeConn[] = [];
+  serverName = "fake";
+  refuseHello = false;
   logId = "0190a000-0000-7000-8000-000000000000";
   highWater: number | null = null;
   role: "operator" | "observer" | "agent" = "operator";
@@ -52,10 +54,15 @@ export class FakeServer {
         if (!greeted && frame.type === "hello") {
           greeted = true;
           this.conns.push(conn);
+          if (this.refuseHello) {
+            conn.send({ type: "error", code: "forbidden", message: "denied" });
+            this.waiters.splice(0).forEach((w) => w());
+            continue;
+          }
           conn.send({
             type: "hello",
             protocol: 1,
-            server: "fake",
+            server: this.serverName,
             log_id: this.logId,
             high_water: this.highWater,
             role: this.role,

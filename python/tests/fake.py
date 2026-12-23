@@ -34,6 +34,8 @@ class FakeServer:
         self.path = str(Path(self.dir) / "s.sock")
         self.conns: list[FakeConn] = []
         self.role = "operator"
+        self.name = "fake"
+        self.refuse_hello = False
         self.log_id = "0190a000-0000-7000-8000-000000000000"
         self.high_water: int | None = None
         self.heartbeat_ms = 10_000
@@ -56,11 +58,15 @@ class FakeServer:
                     if not greeted and frame.get("type") == "hello":
                         greeted = True
                         self.conns.append(conn)
+                        if self.refuse_hello:
+                            conn.send({"type": "error", "code": "forbidden", "message": "denied"})
+                            self._changed.set()
+                            continue
                         conn.send(
                             {
                                 "type": "hello",
                                 "protocol": 1,
-                                "server": "fake",
+                                "server": self.name,
                                 "log_id": self.log_id,
                                 "high_water": self.high_water,
                                 "role": self.role,

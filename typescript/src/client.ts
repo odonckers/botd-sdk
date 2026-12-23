@@ -1,6 +1,7 @@
 import { operation, settingsSnapshot, type BotSettingEdit, type BotSettings } from "./settings.ts";
 import { directoryRequest, directoryRows, type DirectoryContact } from "./directory.ts";
 import { spawn } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { commandId } from "./ids.ts";
 import { dial, defaultSocketPath, pickHost, readHosts, type Link, type Route } from "./routes.ts";
 import { applyShellChanges } from "./shell.ts";
@@ -129,6 +130,7 @@ type Pending =
 
 /** One open link that has said hello. */
 type Live = {
+  route: number;
   link: Link;
   hello: ServerHello;
   since: number;
@@ -150,7 +152,7 @@ export class Client {
   readonly #options: ConnectOptions;
   #live: Live | undefined;
   #status: Status = { state: "connecting" };
-  #logId: string | undefined;
+  #scope: { route: number; endpoint: string; server: string; log: string; role: ServerHello["role"] } | undefined;
   #lastHello: ServerHello | undefined;
   #nextCall = 1;
   #nextWire = 1;
@@ -162,7 +164,7 @@ export class Client {
   readonly #statusListeners = new Set<(status: Status) => void>();
 
   private constructor(routes: Route[], options: ConnectOptions) {
-    this.#routes = routes;
+    this.#routes = structuredClone(routes);
     this.#options = options;
   }
 
@@ -327,7 +329,8 @@ export class Client {
    * Sends a command under a new version 7 command id, or under `id`. When
    * the connection drops before the answer, or the server answers
    * `unavailable`, it waits for the connection and sends the command
-   * again under the same id, so the server runs it once. After `retryFor`
+   * again under the same id if the route, server, log and role still match.
+   * Otherwise it raises `outcome_unknown` with the original id. After `retryFor`
    * milliseconds it gives up with `outcome_unknown`, whose `commandId` is
    * the id to send it again under.
    */
@@ -340,11 +343,11 @@ export class Client {
     const request = { ...body, command_id: id } as unknown as Request;
     const unknown = () =>
       new BotdError("outcome_unknown", `botd did not answer command ${id}. Send it again under the same id.`, id);
-    // Another log has no record of the id, so a retry there could run the command twice.
-    const log = this.#logId;
+    const scope = this.#scope;
     for (let attempt = 0; ; attempt++) {
       try {
-        if (this.#logId !== log) throw unknown();
+        if (this.#scope !== scope)
+          throw new BotdError("outcome_unknown", `Connection changed. Check command ${id} on the original server.`, id);
         return (await deadline(this.request(request), until - Date.now(), unknown)) as Answer<C["method"]>;
       } catch (error) {
         const retry =
@@ -355,6 +358,7 @@ export class Client {
         const base = Math.min(100 * 2 ** Math.min(attempt, 5), MAX_BACKOFF_MS);
         await sleep(Math.min(left, base / 2 + Math.random() * (base / 2)));
         await this.#connected(until - Date.now());
+        if (Date.now() >= until) throw unknown();
       }
     }
   }
@@ -431,9 +435,9 @@ export class Client {
   /** Tries each route in order, and says hello on the first that answers. */
   async #open(): Promise<Live> {
     const reasons: string[] = [];
-    for (const route of this.#routes) {
+    for (const [index, route] of this.#routes.entries()) {
       try {
-        return await this.#hello(await this.#dial(route));
+        return await this.#hello(await this.#dial(route), index);
       } catch (error) {
         if (error instanceof BotdError && error.code !== "unreachable" && error.code !== "closed") throw error;
         reasons.push((error as Error).message);
@@ -468,7 +472,7 @@ export class Client {
     }
   }
 
-  #hello(link: Link): Promise<Live> {
+  #hello(link: Link, route: number): Promise<Live> {
     return new Promise((resolve, reject) => {
       const reader = new FrameReader();
       const fail = (error: Error) => {
@@ -501,7 +505,16 @@ export class Client {
           return fail(new BotdError("malformed", `botd answered the hello with ${first.type}.`));
         const now = Date.now();
         const early = frames as ServerFrame[];
-        const live: Live = { link, hello: first, since: now, lastSent: now, lastHeard: now, timer: undefined, early };
+        const live: Live = {
+          route,
+          link,
+          hello: first,
+          since: now,
+          lastSent: now,
+          lastHeard: now,
+          timer: undefined,
+          early,
+        };
         link.input.on("data", (more: Buffer) => this.#read(live, reader, more));
         link.input.on("error", (error: Error) => this.#lost(live, error.message));
         link.input.on("close", () => this.#lost(live, "botd closed the connection."));
@@ -516,13 +529,19 @@ export class Client {
     const { hello } = live;
     this.#directoryRows = new WeakSet();
     this.#live = live;
-    // State from another log, or from past this log's end, is not this server's.
+    const scope = {
+      route: live.route,
+      endpoint: live.link.describe,
+      server: hello.server,
+      log: hello.log_id,
+      role: hello.role,
+    };
+    const changed = !["operator", "observer", "agent"].includes(hello.role) || !isDeepStrictEqual(this.#scope, scope);
+    if (changed) this.#scope = scope;
     for (const sub of this.#subs) {
-      const otherLog = this.#logId !== undefined && this.#logId !== hello.log_id;
       const ahead = (sub.view.sequence ?? 0) > (hello.high_water ?? 0);
-      if (otherLog || ahead) sub.view._set({ value: undefined, sequence: undefined });
+      if (changed || ahead) sub.view._set({ value: undefined, sequence: undefined });
     }
-    this.#logId = hello.log_id;
     this.#lastHello = hello;
     const beat = Math.max(hello.heartbeat_ms, 1);
     live.timer = setInterval(
@@ -596,6 +615,10 @@ export class Client {
         this.#attach(live);
       } catch (error) {
         if (this.#closed) return;
+        if (error instanceof BotdError && ["forbidden", "unauthenticated"].includes(error.code)) {
+          this.#scope = undefined;
+          for (const sub of this.#subs) sub.view._set({ value: undefined, sequence: undefined });
+        }
         this.#setStatus({ state: "disconnected", reason: (error as Error).message });
         this.#schedule();
       }
@@ -604,7 +627,7 @@ export class Client {
 
   /** Resolves once connected, or after `ms`. */
   #connected(ms: number): Promise<void> {
-    if (this.#live) return Promise.resolve();
+    if (this.#live || ms <= 0) return Promise.resolve();
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);
@@ -659,7 +682,7 @@ export class Client {
         if (pending?.kind === "request") pending.reject(new BotdError(frame.code, frame.message));
         if (current(pending)) {
           pending.sub.wire = undefined;
-          pending.sub.view._set({ sync: "failed", error: frame.message });
+          pending.sub.view._set({ value: undefined, sequence: undefined, sync: "failed", error: frame.message });
         }
         return;
       }

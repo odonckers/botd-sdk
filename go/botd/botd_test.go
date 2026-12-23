@@ -1,9 +1,9 @@
 package botd
 
-// Runs the client against a real botd server, next to botd's own `bot`
-// CLI, built from the commit whose schema ../../protocol/ holds.
+// Runs the client against a real botd server and its CLI. Set BOT_BIN too
+// for the split CLI at the pinned protocol revision.
 //
-//	BOTD_BIN=/path/to/botd BOT_BIN=/path/to/bot go test ./...
+//	BOTD_BIN=/path/to/botd go test -race ./...
 //
 // Skipped when BOTD_BIN is unset. The server runs in a temporary home,
 // with ../../testing/claude standing in for Claude Code: it replays
@@ -12,6 +12,7 @@ package botd
 // newer installed and refuses to run as root.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -36,6 +37,8 @@ var realBotd struct {
 	home   string
 	env    []string
 	server *exec.Cmd
+	cli    string
+	args   []string
 }
 
 func socketPath() string { return filepath.Join(realBotd.home, "run", "botd", "server.sock") }
@@ -66,6 +69,10 @@ func setUpBotd() error {
 	if err != nil {
 		return err
 	}
+	standin, err := os.Stat(filepath.Join(claude, "claude"))
+	if err != nil || !standin.Mode().IsRegular() || standin.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("the test Claude executable must be available before starting botd")
+	}
 	realBotd.env = []string{
 		"PATH=" + claude + ":" + os.Getenv("PATH"),
 		"HOME=" + home,
@@ -85,11 +92,24 @@ func setUpBotd() error {
 	if err := os.WriteFile(filepath.Join(home, "config", "botd", "config.toml"), []byte(config), 0o600); err != nil {
 		return err
 	}
+	realBotd.cli = os.Getenv("BOT_BIN")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(ctx, os.Getenv("BOTD_BIN"), "--help")
+	probe.Env = realBotd.env
+	usage, _ := probe.Output()
+	for line := range strings.SplitSeq(string(usage), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "serve ") {
+			realBotd.args = []string{"serve"}
+			realBotd.cli = os.Getenv("BOTD_BIN")
+			break
+		}
+	}
 	return startBotd()
 }
 
 func startBotd() error {
-	cmd := exec.Command(os.Getenv("BOTD_BIN"))
+	cmd := exec.Command(os.Getenv("BOTD_BIN"), realBotd.args...)
 	cmd.Env = realBotd.env
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -374,7 +394,7 @@ func TestBotdTwoClientsSeeEachOthersSessionsLive(t *testing.T) {
 
 func TestBotdASessionStartedByTheBotCLIShowsUpInTheShellView(t *testing.T) {
 	needBotd(t)
-	bot := os.Getenv("BOT_BIN")
+	bot := realBotd.cli
 	if bot == "" {
 		t.Skip("BOT_BIN is not set")
 	}
