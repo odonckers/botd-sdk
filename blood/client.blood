@@ -198,3 +198,6 @@ pub fn Client.cancel(mut c: Client, epoch: u64, command: str, turn: str) -> std.
     let data = botlib.cancel(c.call + 1, c.thread, command, turn, phase == "queued")
     submit(mut c, command, move data)
 }
+
+/// Most recent Wire request ID allocated on this connection, including reads.
+pub fn Client.request_id(c: Client) -> u64 { c.call }
