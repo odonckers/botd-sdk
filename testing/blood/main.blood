@@ -6,6 +6,7 @@ priv fn step(mut c: botlib.client.Client, v: std.json.Value) -> std.bytes.Bytes 
     let cmd = botlib.text(v, "command")
     let turn = botlib.text(v, "turn")
     if op == "open" { return c.start() }
+    if op == "reconciled" { let _ = c.reconciled(epoch, cmd) }
     if op == "lost" { c.lost() }
     if op == "send" { return c.send(epoch, cmd, turn, botlib.text(v, "item"), botlib.text(v, "text")) }
     if op == "cancel" { return c.cancel(epoch, cmd, turn) }
@@ -30,7 +31,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.
                 let request = std.json.Value.parse(line.to_str()?)?
                 let out = step(mut c, request)
                 let data = std.enc.hex_str(out.view_of())
-                let info = "\u{7b}\"wire\":\"$data\",\"live\":${c.live},\"epoch\":${c.epoch},\"version\":${c.version},\"sequence\":${c.sequence}"
+                let info = "\u{7b}\"wire\":\"$data\",\"live\":${c.live},\"exists\":${c.exists},\"epoch\":${c.epoch},\"version\":${c.version},\"sequence\":${c.sequence}"
                 let status = ",\"error\":${std.json.encode(c.error)},\"result\":${std.json.encode(c.result)},\"unknown\":${std.json.encode(c.unknown)}"
                 let state = ",\"turns\":${std.json.encode(c.turns)},\"items\":${std.json.encode(c.items)},\"pending\":${std.json.encode(c.pending)},\"streaming\":${std.json.encode(c.streaming)}"
                 let target = ",\"thread\":${std.json.encode(c.thread)},\"bot\":${std.json.encode(c.contact.bot)},\"log\":${std.json.encode(c.host.log_id)},\"tasks\":${std.json.encode(c.tasks)}"

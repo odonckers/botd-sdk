@@ -56,6 +56,7 @@ pub struct Client {
     pub contact: Contact = Contact {},
     pub title: str = "",
     pub live: bool = false,
+    pub exists: bool = false,
     pub epoch: u64 = 0,
     pub sequence: u64 = 0,
     pub version: u64 = 0,
@@ -68,6 +69,7 @@ pub struct Client {
     pub result: str = "",
     pub error: str = "",
     pub closed: bool = true,
+    priv uncertain_host: Host = Host {},
     priv reader: botlib.Reader = botlib.Reader.new(),
     priv sub: u64 = 0,
     priv call: u64 = 0,
@@ -85,12 +87,14 @@ pub fn open(thread: str) -> Client {
 /// Drop authority immediately. A lost command is never automatically replayed.
 pub fn Client.lost(mut c: Client) {
     if !c.inflight.is_empty() {
+        c.uncertain_host = c.host.clone()
         c.unknown = c.inflight.clone()
         c.result = "outcome_unknown"
     }
     if !c.reader.complete() { c.error = "malformed" }
     c = Client {
         thread: c.thread.clone(), target: c.target.clone(), epoch: c.epoch + 1,
+        uncertain_host: c.uncertain_host.clone(),
         error: c.error.clone(), unknown: c.unknown.clone(), result: c.result.clone(),
     }
 }
@@ -103,9 +107,22 @@ pub fn Client.start(mut c: Client) -> std.bytes.Bytes {
     botlib.hello()
 }
 
+/// Acknowledge an independently verified outcome on the original live session scope.
+/// This is local bookkeeping. It never submits a command or certifies the outcome.
+pub fn Client.reconciled(mut c: Client, epoch: u64, command: str) -> bool {
+    if !c.live || c.epoch != epoch || command.is_empty() || command != c.unknown
+        || c.host.server != c.uncertain_host.server || c.host.log_id != c.uncertain_host.log_id
+        || c.host.role != c.uncertain_host.role { return false }
+    c.unknown = ""
+    c.uncertain_host = Host {}
+    c.result = ""
+    c.epoch += 1
+    true
+}
+
 priv fn ready(c: Client, epoch: u64, command: str) -> bool {
-    c.live && c.host.role == "operator" && c.epoch == epoch && c.inflight.is_empty()
-        && !command.is_empty() && c.unknown != command
+    c.live && c.exists && c.host.role == "operator" && c.epoch == epoch && c.inflight.is_empty()
+        && !command.is_empty() && c.unknown.is_empty()
 }
 
 priv fn submit(mut c: Client, command: str, move data: std.bytes.Bytes) -> std.bytes.Bytes {

@@ -16,13 +16,13 @@ let next = c.feed(chunk)
 
 Write each nonempty result's `.view_of()` fully in order, starting with the hello before reading any bytes. Send `botlib.heartbeat()` after `c.host.heartbeat_ms` idle milliseconds once connected. Close on three missed beats, `c.closed`, EOF or write failure. Call `c.lost()`, discard outstanding reads and start again on a new bridge. A gap triggers a fresh subscription. Reconnect always requests a full snapshot.
 
-Render `c.items`, `c.streaming`, `c.turns`, `c.contact` and `c.pending` as untrusted data. Only act when `c.live` and `c.inflight.is_empty()`. Capture `c.epoch` with the displayed action. Supply distinct fresh UUIDv7 strings for command, turn and item on send.
+Render `c.items`, `c.streaming`, `c.turns`, `c.contact` and `c.pending` as untrusted data. A live version-zero stream with no thread has `c.exists == false`. It stays subscribed until creation. Only act when `c.live`, `c.exists`, `c.inflight.is_empty()` and `c.unknown.is_empty()`. Capture `c.epoch` with the displayed action. Supply distinct fresh UUIDv7 strings for command, turn and item on send.
 
 - `c.send(epoch, command, turn, item, text)` queues a message.
 - `c.answer(epoch, command, id, option)` takes a pending ID and offered option ID. An empty option list is read-only.
 - `c.cancel(epoch, command, turn)` requests cancellation or interruption based on the observed phase.
 
-Empty action output means no write. Only botd commits decisions, grants authority, persists history and schedules work. Wait for the daemon's events. Check `c.error`, `c.result` and `c.unknown` (last uncertain command ID). Reconcile uncertain outcomes on the original daemon before taking another action. No automatic command replay.
+Empty action output means no write. Only botd commits decisions, grants authority, persists history and schedules work. Wait for the daemon's events. Check `c.error`, `c.result` and `c.unknown` (last uncertain command ID). A lost reply or `unavailable` preserves the command ID and blocks all further writes, including replacement IDs. After reconnecting, independently verify the outcome on the original daemon. Only then call `c.reconciled(epoch, command)` with that ID and the current epoch. It checks the server, log, role and epoch and unlocks local actions. It cannot verify the outcome itself. If uncertain, leave it blocked. No automatic command replay.
 
 ## Resolve a standing thread
 
@@ -38,7 +38,7 @@ A missing or ambiguous match, refusal, removal, changed binding or management ga
 
 The SDK handles the Wire v1 envelope and the thread operations above. It preserves JSON extensions and limits nesting to 64. It does not implement every method or validate every nested schema. The shared client projects a transcript window, streaming channels, turn phases, tool names and status, unresolved choices and operator task summaries. Tool output retrieval, free-text forms, task management commands and public contact discovery remain outside this slice.
 
-Keep one thread client per user selection. Epochs are local to that client instance. Drop all pending input when replacing it. A thread gap or a competing answer triggers a new snapshot. A management gap invalidates the whole route selection. Only one command can be in flight. A lost response may still represent a committed change.
+Keep one thread client per user selection. Epochs are local to that client instance. Drop all pending input when replacing it. A malformed request resolution, thread gap or competing answer triggers a new snapshot. A management gap invalidates the whole route selection. Only one command can be in flight. A lost response may still represent a committed change.
 
 ## Verify
 

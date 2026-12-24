@@ -74,3 +74,72 @@ test "missing event payload clears authority instead of advancing the cursor" {
     assert bad.is_empty()
     assert c.closed && c.error == "malformed" && c.pending.is_empty()
 }
+
+test "unavailable and subsequent EOF preserve the command and block replacement actions" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let epoch = c.epoch
+    assert !c.answer(epoch, "uncertain", "r", "allow_once").is_empty()
+    let _ = receive(mut c, r#"{"type":"error","id":2,"code":"unavailable","message":"unknown"}"#)
+    assert c.unknown == "uncertain" && c.result == "outcome_unknown"
+    c.lost()
+    assert c.unknown == "uncertain"
+    connect(mut c)
+    snapshot(mut c)
+    let now = c.epoch
+    assert c.answer(now, "different", "r", "allow_once").is_empty()
+    assert c.send(now, "different", "new", "item", "again").is_empty()
+}
+
+test "a broken request resolution never advances the cursor or leaves an approval actionable" {
+    for event in [
+        r#"{"type":"request_resolved","turn":"u","resolution":{"kind":"expired"}}"#,
+        r#"{"type":"request_resolved","turn":"u","request":"other","resolution":{"kind":"withdrawn"}}"#,
+        r#"{"type":"request_resolved","turn":"wrong","request":"r","resolution":{"kind":"expired"}}"#,
+        r#"{"type":"request_resolved","turn":"u","request":"r","resolution":{"kind":"answered"}}"#,
+        r#"{"type":"request_resolved","turn":"u","request":"r","resolution":{"kind":"unknown"}}"#,
+    ] {
+        let c = open("t")
+        connect(mut c)
+        snapshot(mut c)
+        let raw = "{\"type\":\"event\",\"subscription\":1,\"sequence\":8,\"previous\":7,\"body\":{\"kind\":\"thread\",\"version\":5,\"command\":\"x\",\"recorded_at\":1,\"event\":$event}}"
+        let _ = receive(mut c, raw)
+        assert !c.live && c.sequence != 8 && c.version != 5 && c.pending.is_empty()
+        let current = c.epoch
+        assert c.answer(current, "late", "r", "allow_once").is_empty()
+    }
+}
+
+test "a version zero stream stays subscribed but cannot issue actions before creation" {
+    let c = open("t")
+    connect(mut c)
+    let raw = r#"{"type":"snapshot","subscription":1,"body":{"kind":"thread","stream":{"id":"t","version":0}}}"#
+    assert receive(mut c, raw).is_empty()
+    assert c.live && !c.closed && c.error.is_empty()
+    let epoch = c.epoch
+    assert c.send(epoch, "cmd", "t", "i", "wait").is_empty()
+    assert c.cancel(epoch, "cancel", "t").is_empty()
+    assert c.answer(epoch, "answer", "request", "allow_once").is_empty()
+}
+
+test "reconciliation requires the same log, live epoch and original command" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let epoch = c.epoch
+    assert !c.send(epoch, "submit", "turn", "item", "probe").is_empty()
+    c.lost()
+    assert !c.start().is_empty()
+    let _ = receive(mut c, r#"{"type":"hello","protocol":1,"server":"fake","role":"operator","log_id":"replacement","heartbeat_ms":1000}"#)
+    snapshot(mut c)
+    let wrong = c.epoch
+    assert !c.reconciled(wrong, "submit")
+    connect(mut c)
+    snapshot(mut c)
+    let current = c.epoch
+    assert !c.reconciled(wrong, "submit")
+    assert !c.reconciled(current, "other")
+    assert c.reconciled(current, "submit")
+    assert c.unknown.is_empty() && c.epoch != current
+}

@@ -108,6 +108,10 @@ async def check_loss_and_cancel(ref, project, executable, route, env):
                 item=command_id(),
                 text="duplicate",
             )["wire"]
+            # Python observed this exact turn on the original daemon before disconnect.
+            assert resumed["turns"][0]["id"] == running and resumed["log"] == ref.hello["log_id"]
+            resumed = step(probe, "reconciled", epoch=resumed["epoch"], command=command)
+            assert not resumed["unknown"]
             write(
                 fresh,
                 step(
@@ -162,7 +166,24 @@ async def run(server, executable):
                     break
             assert not step(resolver, "lost")["bot"]
             print("PASS operator resolution, real management event, clear on disconnect")
-        thread = await create_thread(ref, project, "Blood", permission_mode="approval_required")
+        thread = command_id()
+        with process([executable, thread]) as before, process(route, server.env) as raw:
+            write(raw, step(before, "open"))
+            empty = pump(before, raw, lambda s: s["live"])
+            assert empty["version"] == 0 and not empty["exists"]
+            assert not step(
+                before,
+                "send",
+                epoch=empty["epoch"],
+                command=command_id(),
+                turn=command_id(),
+                item=command_id(),
+                text="early",
+            )["wire"]
+            await create_thread(ref, project, "Blood", thread, permission_mode="approval_required")
+            created = pump(before, raw, lambda s: s["live"] and s["exists"])
+            assert created["version"] > 0
+            print("PASS empty stream before creation, disabled send and fresh snapshot after creation")
         with process([executable, thread]) as probe, process(route, server.env) as bridge:
             hello = step(probe, "open")
             assert bytes.fromhex(hello["wire"]) == encode_frame(

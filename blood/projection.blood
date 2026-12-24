@@ -51,7 +51,19 @@ priv fn snapshot_items(mut c: Client, thread: std.json.Value) {
 priv fn restore(mut c: Client, stream: std.json.Value) -> bool {
     if botlib.text(stream, "id") != c.thread || botlib.field(stream, "version").as_u64() is .None { return false }
     let thread = botlib.field(stream, "thread")
-    if botlib.text(thread, "id") != c.thread { return false }
+    if thread.is_null() && num(stream, "version") == 0 && c.target is .None {
+        c.exists = false
+        c.version = 0
+        c.title = ""
+        c.contact = Contact {}
+        c.items.clear()
+        c.turns.clear()
+        c.pending.clear()
+        c.streaming.clear()
+        return true
+    }
+    if botlib.text(thread, "id") != c.thread || num(stream, "version") == 0 { return false }
+    c.exists = true
     let turns = botlib.field(thread, "turns")
     let requests = botlib.field(thread, "requests")
     let decisions = botlib.field(thread, "decisions")
@@ -105,11 +117,27 @@ priv fn delta(mut c: Client, d: std.json.Value) {
     c.streaming.push(Item { id: id, turn: turn, kind: channel, text: part, status: "" })
 }
 
+priv fn resolves(p: Pending, resolution: std.json.Value) -> bool {
+    let kind = botlib.text(resolution, "kind")
+    if kind == "withdrawn" || kind == "expired" { return true }
+    if kind != "answered" { return false }
+    let answer = botlib.field(resolution, "answer")
+    let mode = botlib.text(answer, "kind")
+    if mode == "answers" { return p.options.is_empty() && botlib.field(answer, "answers").is_object() }
+    if mode != "choose" { return false }
+    let selected = botlib.text(answer, "option")
+    for choice in p.options {
+        if choice.id == selected { return true }
+    }
+    false
+}
+
 priv fn fold(mut c: Client, event: std.json.Value) -> bool {
     let kind = botlib.text(event, "type")
     let turn = botlib.text(event, "turn")
     let item = botlib.text(event, "item")
     let status = botlib.text(botlib.field(event, "outcome"), "status")
+    if !c.exists || (!event.is_null() && kind.is_empty()) { return false }
     if kind.starts_with("decision_") || kind.starts_with("inbox_") || kind == "thread_created" { return false }
     if kind == "thread_renamed" { c.title = botlib.text(event, "title") }
     if kind == "turn_queued" {
@@ -131,10 +159,25 @@ priv fn fold(mut c: Client, event: std.json.Value) -> bool {
         }
     }
     if kind == "request_opened" {
-        c.pending.push(choice_request(botlib.text(event, "request"), turn, botlib.field(event, "details"), false))
+        let id = botlib.text(event, "request")
+        let details = botlib.field(event, "details")
+        if id.is_empty() || turn.is_empty() || !details.is_object() { return false }
+        for p in c.pending {
+            if p.id == id { return false }
+        }
+        c.pending.push(choice_request(id, turn, details, false))
     }
     if kind == "request_resolved" {
         let request = botlib.text(event, "request")
+        if request.is_empty() || turn.is_empty() { return false }
+        let matches: u64 = 0
+        for p in c.pending {
+            if !p.agent && p.id == request {
+                if p.turn != turn || !resolves(p, botlib.field(event, "resolution")) { return false }
+                matches += 1
+            }
+        }
+        if matches != 1 { return false }
         c.pending.retain { p => p.agent || p.id != request }
     }
     if kind == "turn_cancelled" || kind == "turn_settled" {
