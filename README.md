@@ -121,8 +121,8 @@ for await state in view.updates {
 ```
 
 - **Pairing** checks the server's certificate against the fingerprint in the URI before it sends anything, proves the device knows the code without sending it, and checks that the server knew the code too. Every later connection accepts only the pinned certificate.
-- **Views.** `shell()` and `thread(_:)` return a `LiveView`, readable now with `state` and followed with `updates`, an `AsyncSequence` that skips to the latest state when the reader is slow. A view keeps its value while the connection is down, with `sync` of `stale`.
-- **Requests.** `request(_:)` sends any request of the protocol, and `command(id:retryFor:_:)` any command, under a version 7 command id that a lost answer retries. `describeServer()`, `sendMessage(_:to:)`, `answerDecision(_:in:with:)` and `listDevices()` cover the common ones. Every type of the protocol is in `Wire`, generated from `protocol/`.
+- **Views.** `shell()` and `thread(_:)` return a `LiveView`, readable now with `state` and followed with `updates`, an `AsyncSequence` that skips to the latest state when the reader is slow. A stale view may retain its last value. On disconnect, `managementShell()` clears its inventory.
+- **Requests.** `command(id:retryFor:_:)` can retry eligible commands with the same UUIDv7. It rejects `review_peer_worker` and `confirm_peer_worker`. Send each with a single `request(_:)` and stop if the outcome is uncertain. `describeServer()`, `sendMessage(_:to:)`, `answerDecision(_:in:with:)` and `listDevices()` cover the common ones. Every type of the protocol is in `Wire`, generated from `protocol/`.
 - **Errors.** A `BotdError` carries the protocol's code. `certificateChanged` and `unauthenticated` set `needsPairing`: the certificate is not the pinned one, or the device was revoked. The client stops reconnecting then, and the app asks the person to pair again. `statusUpdates()` follows the connection.
 - **Roles.** A device paired with an observer code reads and subscribes, and every write is refused with `forbidden`. Pair a child's tablet that way.
 
@@ -130,7 +130,7 @@ It needs iOS 15 or macOS 12, and links nothing but Apple's frameworks. On Linux 
 
 ## Authenticated bot directory
 
-The directory requests depend on [botd #122](https://github.com/odonckers/botd/pull/122). [#124](https://github.com/odonckers/botd/pull/124) adds optional avatar identifiers. These adapters use wire version 1 without changing the published schema pin. They do not require the newer server for ordinary SDK use.
+The directory requests depend on [botd #122](https://github.com/odonckers/botd/pull/122). [#124](https://github.com/odonckers/botd/pull/124) adds optional avatar identifiers. The current [Wire v1 schema](./protocol/client-frame.json) includes directory and settings requests. Ordinary SDK use does not require server support for either feature.
 
 Call the directory on an authenticated client with no address for the public list. Search only those rows. An exact `name@server` lookup may also return a private bot. The server part comes from the authenticated hello. Public listing is opt-in. A private bot stays out of search. Neither an address nor an avatar grants access.
 
@@ -165,7 +165,7 @@ The standalone `listContacts`, `sessionContacts` and related shell projections a
 
 ### Testing the directory
 
-Run `python3 testing/contacts/live.py /path/to/botd 124` with PostgreSQL 16 or newer on PATH and the SDK toolchains installed. Use `122` for the directory-only revision or `old` for the daemon built from the published pin. The runner creates a temporary home, opens a disposable socket, runs each SDK and closes the daemon. The [shared avatar cases](./testing/contacts/botline-avatar-cases.json) cover future identifiers and fallback without opening any files named by a server.
+Run `python3 testing/contacts/live.py /path/to/botd 124` with PostgreSQL 16 or newer on PATH and the SDK toolchains installed. Use `122` for the directory-only revision or `old` for a server without directory support. The runner creates a temporary home, opens a disposable socket, runs each SDK and closes the daemon. The [shared avatar cases](./testing/contacts/botline-avatar-cases.json) cover future identifiers and fallback without opening any files named by a server.
 
 ## Editing saved bot settings
 
@@ -193,7 +193,7 @@ Keep only the latest form in memory on its original connection. Its opaque revis
 
 An older daemon returns `unknown_method`. Keep the form disabled on that server. Handle `forbidden` as a refusal. Refresh after `config_conflict`, `invalid_config` or `unavailable`. No fallback to configure or automatic retry occurs.
 
-Run `python3 testing/contacts/live.py --settings /path/to/botd 132` against a matching build using the directory test prerequisites. Use `128` for individual edits, `127` for description only and `old` for the published pin. All writes target a fresh disposable home.
+Run `python3 testing/contacts/live.py --settings /path/to/botd 132` against a matching build using the directory test prerequisites. Use `128` for individual edits, `127` for description only and `old` for a server that returns `unknown_method` for `read_bot_settings`. All writes target a fresh disposable home.
 
 ## Releases
 
