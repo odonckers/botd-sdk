@@ -1,4 +1,5 @@
 Package {
+    ffi: .Some { value: Ffi {} }
     name: "botlib"
     version: "0.1.0"
 }

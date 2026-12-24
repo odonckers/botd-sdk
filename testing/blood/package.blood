@@ -2,5 +2,5 @@ Package {
     ffi: Ffi {}
     name: "probe"
     entry: "probe.main"
-    deps: [Dep { name: "botlib", source: .Path { path: "../../blood" } }]
+    deps: [Dep { allow_ffi: true, name: "botlib", source: .Path { path: "../../blood" } }]
 }
