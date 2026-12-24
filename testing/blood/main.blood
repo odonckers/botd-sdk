@@ -1,0 +1,44 @@
+namespace probe
+
+priv fn step(mut c: botlib.client.Client, v: std.json.Value) -> std.bytes.Bytes {
+    let op = botlib.text(v, "op")
+    let epoch = botlib.field(v, "epoch").as_u64() ?? 0
+    let cmd = botlib.text(v, "command")
+    let turn = botlib.text(v, "turn")
+    if op == "open" { return c.start() }
+    if op == "reconciled" { let _ = c.reconciled(epoch, cmd) }
+    if op == "lost" { c.lost() }
+    if op == "send" { return c.send(epoch, cmd, turn, botlib.text(v, "item"), botlib.text(v, "text")) }
+    if op == "cancel" { return c.cancel(epoch, cmd, turn) }
+    if op == "answer" { return c.answer(epoch, cmd, botlib.text(v, "id"), botlib.text(v, "option")) }
+    if op == "feed" {
+        let bytes = std.enc.hex_decode_vec(botlib.text(v, "data")) ?? []
+        return c.feed(bytes)
+    }
+    std.bytes.Bytes.new()
+}
+
+/// Synthetic test driver. The parent owns the transport and asks for each action.
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let args = std.os.args()
+    if args.is_empty() { return }
+    let c = if args.len() == 2 { botlib.client.resolve(args[0], args[1]) } else { botlib.client.open(args[0]) }
+    let line = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut chunk)? > 0 {
+        for b in chunk.view_of() {
+            if b == 10 {
+                let request = std.json.Value.parse(line.to_str()?)?
+                let out = step(mut c, request)
+                let data = std.enc.hex_str(out.view_of())
+                let info = "\u{7b}\"wire\":\"$data\",\"live\":${c.live},\"exists\":${c.exists},\"epoch\":${c.epoch},\"version\":${c.version},\"sequence\":${c.sequence}"
+                let status = ",\"error\":${std.json.encode(c.error)},\"result\":${std.json.encode(c.result)},\"unknown\":${std.json.encode(c.unknown)}"
+                let state = ",\"turns\":${std.json.encode(c.turns)},\"items\":${std.json.encode(c.items)},\"pending\":${std.json.encode(c.pending)},\"streaming\":${std.json.encode(c.streaming)}"
+                let target = ",\"thread\":${std.json.encode(c.thread)},\"bot\":${std.json.encode(c.contact.bot)},\"log\":${std.json.encode(c.host.log_id)},\"tasks\":${std.json.encode(c.tasks)}"
+                std.sys.Stdio.write_out("$info$status$state$target}\n")?
+                line.clear()
+            } else { line.push_byte(b) }
+        }
+        chunk.clear()
+    }
+}

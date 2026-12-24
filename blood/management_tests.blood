@@ -1,0 +1,49 @@
+namespace botlib.client
+
+priv const BOT: str = "00000000-0000-4000-8000-000000000001"
+priv const THREAD: str = "00000000-0000-4000-8000-000000000002"
+priv const LOG: str = "00000000-0000-4000-8000-000000000003"
+
+priv fn managed(mut c: Client, role: str) -> std.bytes.Bytes {
+    assert !c.start().is_empty()
+    receive(mut c, "{\"type\":\"hello\",\"protocol\":1,\"server\":\"server\",\"role\":\"$role\",\"log_id\":\"$LOG\",\"heartbeat_ms\":5000}")
+}
+
+priv fn inventory(mut c: Client, rows: str) -> std.bytes.Bytes {
+    receive(mut c, "{\"type\":\"snapshot\",\"subscription\":1,\"sequence\":7,\"body\":{\"kind\":\"shell\",\"bots\":[$rows],\"tasks\":[],\"threads\":[],\"decisions\":[],\"projects\":[]}}")
+}
+
+test "operator resolves an exact bot UUID and loses authority on removal" {
+    let c = resolve("nas", "chief")
+    let wire = managed(mut c, "operator")
+    let reader = botlib.Reader.new()
+    let sent = reader.read(wire.view_of())
+    assert botlib.text(botlib.field(sent[0].value, "body"), "method") == "subscribe_management"
+    let row = "{\"id\":\"$BOT\",\"name\":\"chief\",\"standing_thread\":\"$THREAD\"}"
+    assert !inventory(mut c, row).is_empty()
+    assert !c.live
+    let snap = "{\"type\":\"snapshot\",\"subscription\":2,\"sequence\":7,\"body\":{\"kind\":\"thread\",\"stream\":{\"id\":\"$THREAD\",\"version\":1,\"thread\":{\"id\":\"$THREAD\",\"role\":{\"type\":\"standing\",\"bot\":\"$BOT\"},\"items\":[],\"turns\":[],\"requests\":[]}}}}"
+    assert receive(mut c, snap).is_empty()
+    assert c.live && c.thread == THREAD && c.contact.bot == BOT
+    let epoch = c.epoch
+    let removed = "{\"type\":\"event\",\"subscription\":1,\"previous\":7,\"sequence\":8,\"body\":{\"kind\":\"shell\",\"changes\":[{\"kind\":\"bot_removed\",\"bot\":\"$BOT\"}]}}"
+    assert receive(mut c, removed).is_empty()
+    assert c.closed && !c.live && c.contact.bot.is_empty()
+    assert c.send(epoch, "c", "t", "i", "hello").is_empty()
+}
+
+test "deny observer, missing, ambiguous, mismatched and rebound targets" {
+    let c = resolve("nas", "chief")
+    assert managed(mut c, "observer").is_empty() && c.closed
+    assert !managed(mut c, "operator").is_empty()
+    assert inventory(mut c, "").is_empty() && c.closed
+    let row = "{\"id\":\"$BOT\",\"name\":\"chief\",\"standing_thread\":\"$THREAD\"}"
+    assert !managed(mut c, "operator").is_empty()
+    assert inventory(mut c, "$row,$row").is_empty() && c.closed
+    assert !managed(mut c, "operator").is_empty()
+    assert !inventory(mut c, row).is_empty()
+    let wrong = "{\"type\":\"snapshot\",\"subscription\":2,\"sequence\":7,\"body\":{\"kind\":\"thread\",\"stream\":{\"id\":\"$THREAD\",\"version\":1,\"thread\":{\"id\":\"$THREAD\",\"role\":{\"type\":\"standing\",\"bot\":\"$LOG\"},\"items\":[],\"turns\":[],\"requests\":[]}}}}"
+    assert receive(mut c, wrong).is_empty() && c.closed
+    assert !managed(mut c, "operator").is_empty()
+    assert inventory(mut c, row.replace(BOT, LOG)).is_empty() && c.closed
+}

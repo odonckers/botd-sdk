@@ -197,3 +197,43 @@ jobs:
         run: |
           python3 -IB testing/contacts/live.py "$BOTD_BIN" 124 swift
           python3 -IB testing/contacts/live.py "$BOTD_BIN" 132 swift --settings
+
+  blood:
+    needs: botd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify Blood 0.0.22
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=blood-0.0.22-linux-x86_64.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive" -o "$archive"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $archive" | sha256sum --check
+          mkdir blood-toolchain
+          tar -xzf "$archive" -C blood-toolchain
+          ./blood-toolchain/blood --version | grep -F 'blood 0.0.22 '
+          echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: python3 testing/blood/schema.py --check
+      - run: blood check
+      - run: blood test --engine vm
+      - run: blood lint
+      - run: blood build probe.main --dev -o ./wire-probe
+      - run: PYTHONPATH=python/src python3 testing/blood/replay.py ./wire-probe
+      - uses: actions/download-artifact@v8
+        with:
+          name: botd
+          path: ${{ runner.temp }}/botd
+      - name: Compare the native consumer with Python on a disposable Rust daemon
+        working-directory: python
+        env:
+          BOTD_BIN: ${{ runner.temp }}/botd/botd
+        run: |
+          chmod +x "$BOTD_BIN"
+          pip install uv==0.14.0
+          uv sync --locked
+          PYTHONPATH=. uv run --locked python ../testing/blood/live.py ../wire-probe

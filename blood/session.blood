@@ -1,0 +1,169 @@
+namespace botlib.client
+
+priv fn subscribe(mut c: Client, mut out: std.bytes.Bytes, detach: bool) {
+    if detach {
+        c.call += 1
+        let stop = botlib.detach(c.call, c.sub)
+        out.push_bytes(stop.view_of())
+    }
+    c.live = false
+    c.pending.clear()
+    c.streaming.clear()
+    c.epoch += 1
+    c.call += 1
+    c.sub += 1
+    c.spent = 0
+    c.subscribe_call = c.call
+    let start = botlib.attach(c.call, c.sub, c.thread)
+    out.push_bytes(start.view_of())
+}
+
+priv fn failure(mut c: Client, code: str) {
+    c.lost()
+    c.error = code.clone()
+}
+
+priv fn reply(mut c: Client, mut out: std.bytes.Bytes, v: std.json.Value, failed: bool) {
+    let id = num(v, "id")
+    let body = botlib.field(v, "body")
+    let code = botlib.text(v, "code")
+    if failed && (code == "unavailable" || code == "unauthenticated" || code.is_empty()) {
+        failure(mut c, if code.is_empty() { "malformed" } else { code.clone() })
+        return
+    }
+    if failed && (id == 0 || id == c.subscribe_call || (id == 1 && c.target is .Some(_))) {
+        failure(mut c, code)
+        return
+    }
+    if id == c.action_call && !c.inflight.is_empty() {
+        let result = botlib.text(body, "result")
+        if failed {
+            c.error = code.clone()
+            c.result = "error"
+            c.answered = ""
+        } else if botlib.text(body, "kind") == "outcome" && (result == "accepted" || result == "rejected") {
+            if result == "accepted" && botlib.field(body, "events").as_u64() is .None {
+                failure(mut c, "malformed")
+                return
+            }
+            if result == "rejected" {
+                c.error = botlib.text(botlib.field(body, "rejection"), "type")
+                if c.error.is_empty() {
+                    failure(mut c, "malformed")
+                    return
+                }
+                c.answered = ""
+            }
+            c.result = result
+        } else {
+            failure(mut c, "malformed")
+            return
+        }
+        c.inflight = ""
+        c.epoch += 1
+        if c.error == "request_not_open" || c.error == "decision_not_open" {
+            subscribe(mut c, mut out, true)
+        }
+    }
+}
+
+priv fn apply(mut c: Client, f: botlib.Frame, mut out: std.bytes.Bytes) {
+    let kind = f.server_kind()
+    if kind == .Malformed {
+        failure(mut c, "malformed")
+        return
+    }
+    let v = f.value
+    if kind == .Error {
+        reply(mut c, mut out, v, true)
+        return
+    }
+    if c.sub == 0 {
+        let host = Host {
+            server: botlib.text(v, "server"), log_id: botlib.text(v, "log_id"),
+            role: botlib.text(v, "role"), heartbeat_ms: num(v, "heartbeat_ms"),
+        }
+        if kind != .Hello || num(v, "protocol") != 1 || host.heartbeat_ms == 0
+            || host.server.is_empty() || host.log_id.is_empty() || host.role.is_empty() {
+            failure(mut c, "malformed")
+            return
+        }
+        c.host = host
+        if c.target is .Some(target) {
+            let selection = target.clone()
+            begin_management(mut c, selection, mut out)
+        } else {
+            subscribe(mut c, mut out, false)
+        }
+        return
+    }
+    if kind == .Response {
+        reply(mut c, mut out, v, false)
+        return
+    }
+    if kind == .Heartbeat || kind == .Notification { return }
+    if kind == .Hello || num(v, "subscription") == 0 {
+        failure(mut c, "malformed")
+        return
+    }
+    if num(v, "subscription") == 1 && c.target is .Some(target) {
+        let selection = target.clone()
+        management_frame(mut c, selection, f, mut out)
+        return
+    }
+    if num(v, "subscription") != c.sub { return }
+    let body = botlib.field(v, "body")
+    let seq = num(v, "sequence")
+    if kind == .Snapshot {
+        if c.live || botlib.text(body, "kind") != "thread" || !restore(mut c, botlib.field(body, "stream")) {
+            failure(mut c, "malformed")
+            return
+        }
+        if c.target is .Some(target) {
+            let role = botlib.field(botlib.field(botlib.field(body, "stream"), "thread"), "role")
+            if c.contact.bot != target.bot || botlib.text(role, "type") != "standing" {
+                failure(mut c, "identity_changed")
+                return
+            }
+        }
+        c.sequence = seq
+        c.live = true
+        c.epoch += 1
+    } else if kind == .Resync {
+        subscribe(mut c, mut out, false)
+    } else if kind == .Event {
+        if c.live && seq > 0 && seq <= c.sequence { return }
+        let version = num(body, "version")
+        if !c.live || seq == 0 || num(v, "previous") != c.sequence || botlib.text(body, "kind") != "thread"
+            || version <= c.version || version - c.version != 1 || !fold(mut c, botlib.field(body, "event")) {
+            subscribe(mut c, mut out, true)
+            return
+        }
+        c.sequence = seq
+        c.version = version
+        c.epoch += 1
+    } else if kind == .Delta {
+        if c.live && c.exists { delta(mut c, botlib.field(v, "delta")) }
+        c.spent += 1
+        if c.spent == 128 {
+            let grant = botlib.replenish(c.sub, c.spent)
+            out.push_bytes(grant.view_of())
+            c.spent = 0
+        }
+    } else {
+        failure(mut c, "malformed")
+    }
+}
+
+/// Feed one bridge read and write the returned bytes in order. Close if closed.
+pub fn Client.feed(mut c: Client, chunk: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if c.closed { return out }
+    let frames = c.reader.read(chunk)
+    for f in frames {
+        if !c.closed { apply(mut c, f, mut out) }
+    }
+    if c.reader.failed { failure(mut c, "malformed") }
+    if c.closed { out.clear() }
+    out
+}

@@ -1,0 +1,64 @@
+# Blood Wire client
+
+Blood 0.0.22, package `botlib`, repository subdirectory `blood`. No capabilities or external packages. Pin a reviewed commit with `Dep { name: "botlib", source: .Git { url: "https://github.com/odonckers/botlib.git", rev: "<commit>", path: "blood" } }`. Run `blood pkg lock` and commit the consumer lockfile. Namespaces are fully qualified.
+
+The public SDK frames [Wire v1](../protocol/) on a byte stream. `botlib.Reader.new().read(chunk)` decodes envelopes. Call `frame.server_kind()` for the generated server tag and required envelope checks. Keep a reader per connection, check `failed` after reads and `complete()` at EOF. `botlib.hello()`, `attach`, `credit`, `detach`, `heartbeat`, `send_message`, `cancel` and `answer` produce big-endian length-prefixed UTF-8 JSON. This subset does not implement pairing or authenticate hosts.
+
+## Shared thread client
+
+Have the application open a trusted bridge route (currently `botd bridge`). Keep stdout binary and stderr separate. The shared client below handles framing itself.
+
+```blood
+let c = botlib.client.open(thread)
+let first = c.start()
+let next = c.feed(chunk)
+```
+
+Write each nonempty result's `.view_of()` fully in order, starting with the hello before reading any bytes. Send `botlib.heartbeat()` after `c.host.heartbeat_ms` idle milliseconds once connected. Close on three missed beats, `c.closed`, EOF or write failure. Call `c.lost()`, discard outstanding reads and start again on a new bridge. A gap triggers a fresh subscription. Reconnect always requests a full snapshot.
+
+Render `c.items`, `c.streaming`, `c.turns`, `c.contact` and `c.pending` as untrusted data. A live version-zero stream with no thread has `c.exists == false`. It stays subscribed until creation. Only act when `c.live`, `c.exists`, `c.inflight.is_empty()` and `c.unknown.is_empty()`. Capture `c.epoch` with the displayed action. Supply distinct fresh UUIDv7 strings for command, turn and item on send.
+
+- `c.send(epoch, command, turn, item, text)` queues a message.
+- `c.answer(epoch, command, id, option)` takes a pending ID and offered option ID. An empty option list is read-only.
+- `c.cancel(epoch, command, turn)` requests cancellation or interruption based on the observed phase.
+
+Empty action output means no write. Only botd commits decisions, grants authority, persists history and schedules work. Wait for the daemon's events. Check `c.error`, `c.result` and `c.unknown` (last uncertain command ID). A lost reply or `unavailable` preserves the command ID and blocks all further writes, including replacement IDs. After reconnecting, independently verify the outcome on the original daemon. Only then call `c.reconciled(epoch, command)` with that ID and the current epoch. It checks the server, log, role and epoch and unlocks local actions. It cannot verify the outcome itself. If uncertain, leave it blocked. No automatic command replay.
+
+## Resolve a standing thread
+
+For an explicit operator action such as `--host nas attach chief`, the application selects the configured, trusted route for `nas`. Never construct a shell command from a bot or host name. Pass that bridge's bytes to `let c = botlib.client.resolve("nas", "chief")` with the same loop above. The alias need not match the server name.
+
+Wait for `c.live`. The client requires an operator hello, subscribes to management, selects exactly one matching name with a bot UUID and standing thread UUID, then checks the thread's standing role and owner. Read `c.host.server`, `c.host.log_id`, `c.contact.bot`, `c.thread` and the bot's `c.tasks`. Management inventory is separate from public directory discovery.
+
+Wire v1 supplies a server name and event log UUID. Neither authenticates the daemon. The trusted transport must verify the endpoint before exchanging bytes. Keep the route bound to that endpoint. Only reuse a live selection on that same trusted route. `c.start()` checks the previous binding again. To use a separate client on the same verified route, pass the complete live `c.target` value inside `.Some` to `botlib.client.pinned(target)`. Never treat a cached name, inventory row or log UUID as authorization.
+
+A missing or ambiguous match, refusal, removal, changed binding or management gap closes the view. Discard queued UI actions. Reconnect explicitly on a trusted route and require a new selection for changed identity. The client never falls back to a remembered thread. A user-selected ordinary session still uses `open(thread)`.
+
+## Scope
+
+The SDK handles the Wire v1 envelope and the thread operations above. It preserves JSON extensions and limits nesting to 64. It does not implement every method or validate every nested schema. The shared client projects a transcript window, streaming channels, turn phases, tool names and status, unresolved choices and operator task summaries. Tool output retrieval, free-text forms, task management commands and public contact discovery remain outside this slice.
+
+Keep one thread client per user selection. Epochs are local to that client instance. Drop all pending input when replacing it. A malformed request resolution, thread gap or competing answer triggers a new snapshot. A management gap invalidates the whole route selection. Only one command can be in flight. A lost response may still represent a committed change.
+
+## Verify
+
+From the repository root with Blood 0.0.22 and Clang 16 or newer, run:
+
+```sh
+python3 testing/blood/schema.py --check
+blood check
+blood test --engine vm
+blood lint
+blood build probe.main --dev -o ./wire-probe
+PYTHONPATH=python/src python3 testing/blood/replay.py ./wire-probe
+export BOTD_BIN=/absolute/path/to/botd
+(cd python && uv sync --locked && PYTHONPATH=. uv run python ../testing/blood/live.py ../wire-probe)
+```
+
+The [synthetic corpus](../testing/blood/wire-v1.jsonl) holds one server JSON object per line. Encode each separately with Wire framing. Replay uses Python 3.11+ and two native processes. It splits UTF-8 and headers, repeats events, omits one event on the second link, replaces that subscription, compares state and pending requests, reconnects and checks stale input, refusals and malformed bytes. To regenerate server tags after an intentional protocol sync, run `python3 testing/blood/schema.py`.
+
+For the last command, use an executable built at [SOURCE](../protocol/SOURCE), PostgreSQL 16+ on PATH and a non-root account. The native test driver uses a disposable Rust daemon and the repository's synthetic Claude harness. It checks operator resolution, streaming, tool progress, pending approvals and settlement against the Python SDK. It also drops a reply after an independently observed commit, reconnects and cancels queued and running turns. The driver protocol is test-only.
+
+## Transition and rollback
+
+The Rust bridge is temporary. Qualify its Blood replacement independently for byte-stream parity, route isolation, cancellation, heartbeat timeouts and disconnects. Keep credential storage, certificate pinning, pairing, TLS and database authentication in trusted Rust until each replacement passes security and interoperability review. The daemon must independently qualify persistence, authorization, scheduling and recovery. To roll back, remove this dependency and use the existing client and daemon. No storage migration is involved.

@@ -1,0 +1,64 @@
+namespace botlib
+
+/// Subscribe without a cursor to get an authoritative thread snapshot.
+pub fn attach(call: u64, sub: u64, thread: str) -> std.bytes.Bytes {
+    let id = std.json.encode(thread)
+    let out = frame("{\"type\":\"request\",\"id\":$call,\"body\":{\"method\":\"subscribe\",\"subscription\":$sub,\"target\":{\"kind\":\"thread\",\"thread\":$id}}}")
+    let grant = credit(sub)
+    out.push_bytes(grant.view_of())
+    out
+}
+
+/// Replenish streaming credit before the last grant runs out.
+pub fn credit(sub: u64) -> std.bytes.Bytes {
+    replenish(sub, 256)
+}
+
+/// Return exactly the number of delta frames consumed.
+pub fn replenish(sub: u64, count: u64) -> std.bytes.Bytes {
+    frame("{\"type\":\"credit\",\"subscription\":$sub,\"frames\":$count}")
+}
+
+/// Stop the old subscription before replacing its cursor.
+pub fn detach(call: u64, sub: u64) -> std.bytes.Bytes {
+    frame("{\"type\":\"request\",\"id\":$call,\"body\":{\"method\":\"unsubscribe\",\"subscription\":$sub}}")
+}
+
+/// Send after one idle heartbeat interval.
+pub fn heartbeat() -> std.bytes.Bytes {
+    frame(r#"{"type":"heartbeat"}"#)
+}
+
+priv fn command_frame(call: u64, thread: str, command: str, body: str) -> std.bytes.Bytes {
+    let t = std.json.encode(thread)
+    let c = std.json.encode(command)
+    frame("{\"type\":\"request\",\"id\":$call,\"body\":{\"method\":\"thread_command\",\"thread\":$t,\"command_id\":$c,\"command\":$body}}")
+}
+
+/// Queue one message. The app supplies three independent UUIDv7 identifiers.
+pub fn send_message(call: u64, thread: str, command: str, turn: str, item: str, message: str) -> std.bytes.Bytes {
+    let t = std.json.encode(turn)
+    let i = std.json.encode(item)
+    let m = std.json.encode(message)
+    command_frame(call, thread, command, "{\"type\":\"send_message\",\"turn\":$t,\"item\":$i,\"message\":{\"text\":$m}}")
+}
+
+/// Request cancellation of a queued turn or interruption of an active one.
+pub fn cancel(call: u64, thread: str, command: str, turn: str, queued: bool) -> std.bytes.Bytes {
+    let kind = if queued { "cancel_queued_turn" } else { "interrupt" }
+    let id = std.json.encode(turn)
+    command_frame(call, thread, command, "{\"type\":\"$kind\",\"turn\":$id}")
+}
+
+/// Choose a daemon-offered option. Agent decisions and harness requests have distinct IDs.
+pub fn answer(call: u64, thread: str, command: str, id: str, option: str, agent: bool) -> std.bytes.Bytes {
+    let key = if agent { "decision" } else { "request" }
+    let target = std.json.encode(id)
+    let choice = std.json.encode(option)
+    command_frame(call, thread, command, "{\"type\":\"answer_$key\",\"$key\":$target,\"answer\":{\"kind\":\"choose\",\"option\":$choice}}")
+}
+
+/// Explicit operator inventory. Never fall back to the ordinary shell on refusal.
+pub fn management(call: u64, sub: u64) -> std.bytes.Bytes {
+    frame("{\"type\":\"request\",\"id\":$call,\"body\":{\"method\":\"subscribe_management\",\"subscription\":$sub}}")
+}

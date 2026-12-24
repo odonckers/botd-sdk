@@ -1,0 +1,145 @@
+namespace botlib.client
+
+priv fn receive(mut c: Client, json: str) -> std.bytes.Bytes {
+    let raw = botlib.frame(json)
+    c.feed(raw.view_of())
+}
+
+priv fn connect(mut c: Client) {
+    assert !c.start().is_empty()
+    let attach = receive(mut c, r#"{"type":"hello","protocol":1,"server":"fake","role":"operator","log_id":"log","heartbeat_ms":1000}"#)
+    assert !attach.is_empty()
+}
+
+priv fn snapshot(mut c: Client) {
+    let raw = r#"{"type":"snapshot","subscription":1,"sequence":7,"body":{"kind":"thread","stream":{"id":"t","version":4,"thread":{"id":"t","title":"sample","turns":[{"id":"u","state":{"phase":"running"}}],"items":[],"requests":[{"id":"r","turn":"u","details":{"kind":"approval","summary":"run","options":[{"id":"allow_once","label":"Allow once"}]}}]}}}}"#
+    assert receive(mut c, raw).is_empty()
+    assert c.live
+    assert c.pending.len() == 1
+}
+
+test "gap invalidates approval even after a fresh snapshot" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let old = c.epoch
+    let gap = receive(mut c, r#"{"type":"event","subscription":1,"previous":8,"sequence":9,"body":{"kind":"thread","version":5}}"#)
+    assert !c.live && !gap.is_empty()
+    assert c.answer(old, "bad", "r", "allow_once").is_empty()
+    c.lost()
+    connect(mut c)
+    snapshot(mut c)
+    assert c.answer(old, "stale", "r", "allow_once").is_empty()
+    let current = c.epoch
+    assert c.answer(current, "no", "r", "forever").is_empty()
+    assert !c.answer(current, "yes", "r", "allow_once").is_empty()
+    assert c.answer(current, "twice", "r", "allow_once").is_empty()
+    c.lost()
+    assert c.unknown == "yes"
+    assert !c.live && c.pending.is_empty()
+}
+
+test "a competing answer invalidates the choice and asks for a snapshot" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let old = c.epoch
+    assert !c.answer(old, "a", "r", "allow_once").is_empty()
+    let resubscribe = receive(mut c, r#"{"type":"response","id":2,"body":{"kind":"outcome","result":"rejected","rejection":{"type":"request_not_open","request":"r"}}}"#)
+    assert !resubscribe.is_empty() && !c.live && c.pending.is_empty()
+    assert c.error == "request_not_open"
+    let fresh = c.epoch
+    assert c.answer(fresh, "b", "r", "allow_once").is_empty()
+}
+
+test "an agent choice uses decision identity and never a harness request" {
+    let c = open("t")
+    connect(mut c)
+    let raw = r#"{"type":"snapshot","subscription":1,"sequence":3,"body":{"kind":"thread","stream":{"id":"t","version":2,"thread":{"id":"t","turns":[],"items":[],"requests":[],"decisions":[{"id":"d","state":"open","question":"which","options":["left","right"]}]}}}}"#
+    assert receive(mut c, raw).is_empty()
+    let epoch = c.epoch
+    let a = c.answer(epoch, "a", "d", "left")
+    let reader = botlib.Reader.new()
+    let frames = reader.read(a.view_of())
+    let command = botlib.field(botlib.field(frames[0].value, "body"), "command")
+    assert botlib.text(command, "type") == "answer_decision"
+    assert botlib.text(command, "decision") == "d"
+}
+
+test "missing event payload clears authority instead of advancing the cursor" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let bad = receive(mut c, r#"{"type":"event","subscription":1,"sequence":8,"previous":7}"#)
+    assert bad.is_empty()
+    assert c.closed && c.error == "malformed" && c.pending.is_empty()
+}
+
+test "unavailable and subsequent EOF preserve the command and block replacement actions" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let epoch = c.epoch
+    assert !c.answer(epoch, "uncertain", "r", "allow_once").is_empty()
+    let _ = receive(mut c, r#"{"type":"error","id":2,"code":"unavailable","message":"unknown"}"#)
+    assert c.unknown == "uncertain" && c.result == "outcome_unknown"
+    c.lost()
+    assert c.unknown == "uncertain"
+    connect(mut c)
+    snapshot(mut c)
+    let now = c.epoch
+    assert c.answer(now, "different", "r", "allow_once").is_empty()
+    assert c.send(now, "different", "new", "item", "again").is_empty()
+}
+
+test "a broken request resolution never advances the cursor or leaves an approval actionable" {
+    for event in [
+        r#"{"type":"request_resolved","turn":"u","resolution":{"kind":"expired"}}"#,
+        r#"{"type":"request_resolved","turn":"u","request":"other","resolution":{"kind":"withdrawn"}}"#,
+        r#"{"type":"request_resolved","turn":"wrong","request":"r","resolution":{"kind":"expired"}}"#,
+        r#"{"type":"request_resolved","turn":"u","request":"r","resolution":{"kind":"answered"}}"#,
+        r#"{"type":"request_resolved","turn":"u","request":"r","resolution":{"kind":"unknown"}}"#,
+    ] {
+        let c = open("t")
+        connect(mut c)
+        snapshot(mut c)
+        let raw = "{\"type\":\"event\",\"subscription\":1,\"sequence\":8,\"previous\":7,\"body\":{\"kind\":\"thread\",\"version\":5,\"command\":\"x\",\"recorded_at\":1,\"event\":$event}}"
+        let _ = receive(mut c, raw)
+        assert !c.live && c.sequence != 8 && c.version != 5 && c.pending.is_empty()
+        let current = c.epoch
+        assert c.answer(current, "late", "r", "allow_once").is_empty()
+    }
+}
+
+test "a version zero stream stays subscribed but cannot issue actions before creation" {
+    let c = open("t")
+    connect(mut c)
+    let raw = r#"{"type":"snapshot","subscription":1,"body":{"kind":"thread","stream":{"id":"t","version":0}}}"#
+    assert receive(mut c, raw).is_empty()
+    assert c.live && !c.closed && c.error.is_empty()
+    let epoch = c.epoch
+    assert c.send(epoch, "cmd", "t", "i", "wait").is_empty()
+    assert c.cancel(epoch, "cancel", "t").is_empty()
+    assert c.answer(epoch, "answer", "request", "allow_once").is_empty()
+}
+
+test "reconciliation requires the same log, live epoch and original command" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let epoch = c.epoch
+    assert !c.send(epoch, "submit", "turn", "item", "probe").is_empty()
+    c.lost()
+    assert !c.start().is_empty()
+    let _ = receive(mut c, r#"{"type":"hello","protocol":1,"server":"fake","role":"operator","log_id":"replacement","heartbeat_ms":1000}"#)
+    snapshot(mut c)
+    let wrong = c.epoch
+    assert !c.reconciled(wrong, "submit")
+    connect(mut c)
+    snapshot(mut c)
+    let current = c.epoch
+    assert !c.reconciled(wrong, "submit")
+    assert !c.reconciled(current, "other")
+    assert c.reconciled(current, "submit")
+    assert c.unknown.is_empty() && c.epoch != current
+}
