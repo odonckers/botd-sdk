@@ -68,6 +68,7 @@ pub struct Client {
     priv output_call: u64 = 0,
     priv catalog: bool = false,
     priv binding: Host = Host {},
+    priv project: str = "",
     pub target: Option<Target> = .None,
     pub tasks: Vec<Task> = [],
     priv management_seq: u64 = 0,
@@ -115,7 +116,7 @@ pub fn Client.lost(mut c: Client) {
     if !c.reader.complete() { c.error = "malformed" }
     c = Client {
         thread: c.thread.clone(), target: c.target.clone(), epoch: c.epoch + 1,
-        binding: c.binding.clone(), route: c.route.clone(), catalog: c.catalog,
+        project: c.project.clone(), binding: c.binding.clone(), route: c.route.clone(), catalog: c.catalog,
         uncertain_host: c.uncertain_host.clone(),
         error: c.error.clone(), unknown: c.unknown.clone(), result: c.result.clone(),
     }
