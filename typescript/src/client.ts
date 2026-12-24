@@ -45,6 +45,8 @@ const ANSWERS = {
   list_devices: "devices",
   revoke_device: "device_revoked",
   revoke_peer_link: "peer_link_revoked",
+  review_peer_worker: "peer_worker_review",
+  confirm_peer_worker: { present: "peer_worker_presented", receive: "peer_worker_result" },
   review_peer_restage: "peer_send_review",
   restage_peer_task: "peer_restage_attempted",
   review_peer_send: "peer_send_review",
@@ -67,7 +69,11 @@ const ANSWERS = {
   revoke_proposal: "proposal",
   propose_task: "proposal_received",
   create_guest_code: "pairing_code",
-} as const satisfies Record<RequestBody["method"], ResponseBody["kind"]>;
+} as const satisfies {
+  [M in RequestBody["method"]]: M extends "confirm_peer_worker"
+    ? Record<Extract<RequestBody, { method: "confirm_peer_worker" }>["action"], ResponseBody["kind"]>
+    : ResponseBody["kind"];
+};
 
 type Method = RequestBody["method"];
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -75,7 +81,12 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** A request this client sends for you: everything but subscriptions, which views manage. */
 export type Request = Exclude<RequestBody, { method: "subscribe" | "subscribe_management" | "unsubscribe" }>;
 /** The answer to a request of method `M`. */
-export type Answer<M extends Method> = Extract<ResponseBody, { kind: (typeof ANSWERS)[M] }>;
+export type Answer<M extends Method> = Extract<
+  ResponseBody,
+  {
+    kind: M extends "confirm_peer_worker" ? (typeof ANSWERS)[M][keyof (typeof ANSWERS)[M]] : (typeof ANSWERS)[M];
+  }
+>;
 /** A request that carries a command id, without it: the client mints one. */
 export type Command = DistributiveOmit<Extract<RequestBody, { command_id: string }>, "command_id">;
 
@@ -341,6 +352,35 @@ export class Client {
    */
   async request<R extends Request>(body: R): Promise<Answer<R["method"]>> {
     const answer = await this.#call(body);
+    if (body.method === "review_peer_worker" || body.method === "confirm_peer_worker") {
+      const validText = (s: string, result: boolean) =>
+        typeof s === "string" &&
+        s.trim() !== "" &&
+        (!result || Buffer.byteLength(s) <= 16384) &&
+        !/[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(s) &&
+        (result || !s.includes("\t"));
+      const matches =
+        body.method === "review_peer_worker"
+          ? answer.kind === ANSWERS.review_peer_worker &&
+            answer.action === body.action &&
+            answer.review &&
+            validText(answer.summary, false)
+          : answer.kind === ANSWERS.confirm_peer_worker[body.action] &&
+            (answer.kind === "peer_worker_presented" ||
+              (answer.start && answer.release && answer.start !== answer.release && validText(answer.text, true)));
+      if (
+        (body.action !== "present" && body.action !== "receive") ||
+        !matches ||
+        !("parent" in answer) ||
+        !("command" in answer) ||
+        !("task" in answer) ||
+        body.parent !== answer.parent ||
+        body.command !== answer.command ||
+        body.task !== answer.task
+      )
+        throw new BotdError("unexpected", "Peer worker reply does not match the request.");
+      return answer as Answer<R["method"]>;
+    }
     const expected = ANSWERS[body.method];
     if (answer.kind !== expected) {
       throw new BotdError("unexpected", `botd answered ${body.method} with ${answer.kind}, not ${expected}.`);
@@ -361,6 +401,10 @@ export class Client {
     body: C,
     options: { id?: string; retryFor?: number } = {},
   ): Promise<Answer<C["method"]>> {
+    // JavaScript callers can bypass the Command type.
+    const method: string = body.method;
+    if (method === "review_peer_worker" || method === "confirm_peer_worker")
+      throw new BotdError("unexpected", "Use a single request for peer worker operations.");
     const id = options.id ?? commandId();
     const until = Date.now() + (options.retryFor ?? RETRY_FOR_MS);
     const request = { ...body, command_id: id } as unknown as Request;
