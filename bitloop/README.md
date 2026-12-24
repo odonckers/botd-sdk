@@ -2,9 +2,9 @@
 
 Bitloop is botd's agent loop as a library. It sends a conversation to a model provider with your key, streams the reply, runs the tools the model calls, and asks again until the model is done. botd runs it as its own harness. This folder lets an iPhone or Mac app link it, so the app can chat with Mistral, Fireworks AI or any OpenAI-compatible server directly, with no daemon in between.
 
-The loop itself is the `bitloop` crate in [botd](https://github.com/odonckers/botd/tree/main/crates/bitloop). This folder holds only its bindings:
+The [Bitloop repository](https://github.com/odonckers/bitloop) publishes the [`botd-loop` crate](https://crates.io/crates/botd-loop). This folder holds its bindings.
 
-- `bitloop-ffi`, a Rust crate that wraps the loop for other languages with [UniFFI](https://github.com/mozilla/uniffi-rs). It depends on `bitloop` at a pinned botd commit, set in `Cargo.toml`.
+- `bitloop-ffi`, a Rust crate that wraps the loop for other languages with [UniFFI](https://github.com/mozilla/uniffi-rs). The [manifest](./Cargo.toml) pins the same `botd-loop` version as botd and imports it as `bitloop`.
 - The Swift package `Bitloop`, whose `Package.swift` is at the repository's root because SwiftPM needs it there. Its sources are in `swift/`.
 
 The bindings reach only the provider's `base_url`. They read no botd file, run no command, and offer the model no tool but the ones your app hands them. There are no workspace tools, such as `bash` or file edits: a phone has no workspace.
