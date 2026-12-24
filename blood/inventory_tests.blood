@@ -18,7 +18,7 @@ priv fn listed(mut c: Client) {
     assert !managed(mut c, "operator").is_empty()
     let bot = "{\"id\":\"$BOT\",\"name\":\"chief\",\"standing_thread\":\"$THREAD\"}"
     let row = "{\"id\":\"$THREAD\",\"bot\":\"$BOT\",\"project\":\"$LOG\",\"archived\":false}"
-    let _ = receive(mut c, "{\"type\":\"snapshot\",\"subscription\":1,\"sequence\":7,\"body\":{\"kind\":\"shell\",\"bots\":[$bot],\"threads\":[$row]}}")
+    let _ = receive(mut c, "{\"type\":\"snapshot\",\"subscription\":1,\"sequence\":7,\"body\":{\"kind\":\"shell\",\"projects\":[{\"id\":\"$LOG\"}],\"bots\":[$bot],\"threads\":[$row]}}")
     assert c.live && c.bots[0].standing_thread == THREAD && c.threads[0].bot == BOT
 }
 

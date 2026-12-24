@@ -8,6 +8,12 @@ namespace botlib.client
     pub standing_thread: str,
 }
 
+/// A project available for session creation. Paths stay on the server.
+@derive(std.Json) pub struct Project {
+    pub id: str,
+    pub title: str,
+}
+
 /// Shell summary. Empty bot and task identify a plain session.
 @derive(std.Json) pub struct Thread {
     pub id: str,
@@ -64,8 +70,27 @@ pub fn Client.create_session(mut c: Client, epoch: u64, command: str, thread: st
     for row in c.threads {
         if row.id == thread { return std.bytes.Bytes.new() }
     }
+    let listed = false
+    for project in c.projects {
+        if project.id == spec.project { listed = true }
+    }
+    if !listed { return std.bytes.Bytes.new() }
     let data = botlib.create_session(c.call + 1, thread, command, spec)
     submit(mut c, command, move data)
+}
+
+priv fn put_project(mut c: Client, row: std.json.Value, initial: bool) -> bool {
+    let id = botlib.text(row, "id")
+    if !uuid(id) { return false }
+    if initial {
+        for project in c.projects {
+            if project.id == id { return false }
+        }
+    } else {
+        c.projects.retain { p => p.id != id }
+    }
+    c.projects.push(Project { id: id, title: botlib.text(row, "title") })
+    true
 }
 
 priv fn put_bot(mut c: Client, row: std.json.Value, initial: bool) -> bool {
@@ -89,10 +114,12 @@ priv fn put_thread(mut c: Client, row: std.json.Value, initial: bool) -> bool {
     let project = botlib.text(row, "project")
     if !uuid(id) || !uuid(project) || (!botlib.field(row, "bot").is_null() && !uuid(bot))
         || (!botlib.field(row, "task").is_null() && (!uuid(task) || bot.is_empty())) { return false }
-    for t in c.threads {
-        if t.id == id && (initial || t.bot != bot || t.task != task || t.project != project) { return false }
+    if !initial {
+        for t in c.threads {
+            if t.id == id && (t.bot != bot || t.task != task || t.project != project) { return false }
+        }
+        c.threads.retain { t => t.id != id }
     }
-    if !initial { c.threads.retain { t => t.id != id } }
     let .Some(archived) = botlib.field(row, "archived").as_bool() else { return false }
     c.threads.push(Thread {
         id: id, title: botlib.text(row, "title"), project: project, bot: bot, task: task,
@@ -112,9 +139,16 @@ priv fn catalog_frame(mut c: Client, f: botlib.Frame) {
     if f.kind == "snapshot" && !c.live {
         let bots = botlib.field(body, "bots")
         let threads = botlib.field(body, "threads")
-        if (!bots.is_null() && !bots.is_array()) || !threads.is_array() {
+        let projects = botlib.field(body, "projects")
+        if (!projects.is_null() && !projects.is_array()) || (!bots.is_null() && !bots.is_array()) || !threads.is_array() {
             failure(mut c, "malformed")
             return
+        }
+        for i in 0..projects.len() {
+            if !put_project(mut c, projects.at(i) ?? .Null, true) {
+                failure(mut c, "malformed")
+                return
+            }
         }
         for i in 0..bots.len() {
             if !put_bot(mut c, bots.at(i) ?? .Null, true) {
@@ -122,11 +156,15 @@ priv fn catalog_frame(mut c: Client, f: botlib.Frame) {
                 return
             }
         }
+        let seen: Map<str, bool> = Map.new()
         for i in 0..threads.len() {
-            if !put_thread(mut c, threads.at(i) ?? .Null, true) {
+            let row = threads.at(i) ?? .Null
+            let id = botlib.text(row, "id")
+            if seen.contains(id) || !put_thread(mut c, row, true) {
                 failure(mut c, "malformed")
                 return
             }
+            seen.insert(id, true)
         }
         c.live = true
     } else {
@@ -144,9 +182,18 @@ priv fn catalog_frame(mut c: Client, f: botlib.Frame) {
             let change = changes.at(i) ?? .Null
             let kind = botlib.text(change, "kind")
             if kind.is_empty() || (kind == "bot_upserted" && !put_bot(mut c, botlib.field(change, "bot"), false))
+                || (kind == "project_upserted" && !put_project(mut c, botlib.field(change, "project"), false))
                 || (kind == "thread_upserted" && !put_thread(mut c, botlib.field(change, "thread"), false)) {
                 failure(mut c, "malformed")
                 return
+            }
+            if kind == "project_removed" {
+                let id = botlib.text(change, "project")
+                if !uuid(id) {
+                    failure(mut c, "malformed")
+                    return
+                }
+                c.projects.retain { p => p.id != id }
             }
             if kind == "bot_removed" {
                 let id = botlib.text(change, "bot")

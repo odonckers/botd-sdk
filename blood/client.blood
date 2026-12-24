@@ -63,6 +63,7 @@ pub struct Client {
     pub thread: str,
     pub route: str = "",
     pub bots: Vec<Bot> = [],
+    pub projects: Vec<Project> = [],
     pub threads: Vec<Thread> = [],
     pub output: Output = Output {},
     priv output_call: u64 = 0,
