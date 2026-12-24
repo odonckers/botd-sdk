@@ -8,6 +8,12 @@ Client packages for [botd](https://github.com/odonckers/botd)'s wire protocol, o
 
 `bitloop/` holds the bindings of Bitloop, botd's agent loop, for other languages: a Rust crate, `bitloop-ffi`, exported with UniFFI, and the Swift package `Bitloop`, whose `Package.swift` is at the root. The loop itself is the `botd-loop` crate from [Bitloop](https://github.com/odonckers/bitloop), pinned by version in `bitloop/Cargo.toml`. The bindings wrap it and add no behavior of their own.
 
+## SDK boundary
+
+Keep the public SDKs usable without sibling sources. Test through `typescript/src/index.ts`, `python/src/botd/__init__.py`, `go/botd` and `go/protocol`, and the root Swift product `BotdClient`. Preserve package and wire IDs, Rust fallbacks and trusted credential and TLS handling.
+
+Run the [Wire v1 example](./README.md#try-wire-v1-from-source) and package checks with `BOTD_BIN` unset first. Use `npm ci` and `uv sync --locked` in their respective packages. Schema checks use the checked-in JSON. For integration, set `BOTD_BIN` to the absolute path of the Rust executable built at `protocol/SOURCE`.
+
 ## Rules
 
 - Only the wire protocol, or only a model provider. A client package reads no botd file, database or config beyond `[hosts]`, and never shells out to `bot`. The Swift client reads no file at all: the app hands it the credentials pairing returned, and keeps them itself. If it needs something the protocol lacks, that goes into botd's spec first. Bitloop's bindings reach only the provider's `base_url`: no botd file, no daemon, no command, and no tool but the ones the app hands them. A change to the loop goes into Bitloop's `botd-loop` crate first.

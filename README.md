@@ -24,14 +24,52 @@ These packages are available from source. The Go module now lives at
 The npm, Python and Swift package names are unchanged.
 See the [client guide](https://botd.sh/libraries).
 
+## Try Wire v1 from source
+
+The four SDKs here need no sibling checkout. The open contract is the [client frame](./protocol/client-frame.json) and [server frame](./protocol/server-frame.json) schema pair pinned by [SOURCE](./protocol/SOURCE). Each frame starts with a four-byte big-endian JSON byte count, followed by at most 16 MiB of UTF-8 JSON. The client sends `hello` first with `protocol` set to `1`. Check support for optional methods separately.
+
+From the repository root, round-trip a synthetic hello through the public Python package with Python 3.11 or newer. This needs no daemon, credentials or other checkout.
+
+```sh
+PYTHONPATH=python/src python3 - <<'PYTHON'
+import botd
+
+hello = {"type": "hello", "protocol": botd.PROTOCOL, "client": "example 1"}
+frame = botd.encode_frame(hello)
+assert botd.PROTOCOL == 1
+assert int.from_bytes(frame[:4], "big") == len(frame) - 4
+assert botd.FrameReader().push(frame) == [hello]
+print("Wire v1 hello OK")
+PYTHON
+```
+
+For a live connection, use `await connect()` from `@botd/client`, Python's `await botd.connect()`, Go's `botd.Connect(ctx, botd.Options{})` or [Swift's `Client.connect`](#swift). Use `shell()` (`Shell()` in Go) to follow the daemon's inventory. The separate [Bitloop bindings](./bitloop) call a model provider directly and are optional.
+
+### Choose the daemon commands
+
+Run `botd --help` on the target machine. Both Rust builds can report 0.2.0.
+
+| Rust build | Foreground daemon | Bridge route | Terminal |
+| --- | --- | --- | --- |
+| [Published v0.2.0](https://github.com/odonckers/botd/blob/v0.2.0/docs/install.md) | `botd` | `bot bridge` | `bot` |
+| [Source at the schema pin](https://github.com/odonckers/botd/tree/93398e1c0d42227c0376ebdfb051d7c9227c9602) with `serve` in help | `botd serve` | `botd bridge` | Standalone `botui` |
+
+The bridge and pairing examples below use the source CLI. Keep the existing Rust credential and TLS paths. A matching version string alone does not establish feature support.
+
+### Client responsibilities
+
+Only botd schedules work and commits decisions. Clients submit answers and follow the resulting events.
+
+The planned Blood SDK will speak Wire v1. A separate shared client above the SDK will reconcile events, sequence gaps and reconnects for Pulse and Oxi. Those apps will own rendering and input. None of these planned interfaces is required to use the packages above.
+
 ## What every client does
 
 - **Connects by route.** It reads `[hosts]` from botd's `config.toml`, as the botd CLI does, so it reaches the same daemons: the local socket, or a bridge command such as `ssh nas botd bridge`, which reaches botd on another machine over SSH or Tailscale SSH. The Swift client takes an explicit local socket path or paired TLS credentials from the app.
 - **Types every frame**, generated from botd's JSON Schema at the commit in [`protocol/SOURCE`](./protocol/SOURCE).
-- **Keeps live views** of the shell (projects, sessions, bots, tasks, decisions) and of one thread. A view stays readable while the connection is down and says it is stale.
-- **Sends commands once.** Each command gets a version 7 id. One whose answer was lost is sent again under the same id, and botd runs it once.
+- **Keeps live views** of the shell (projects, sessions, bots, tasks, decisions) and of one thread. A stale view may retain its last value. Wait for a live snapshot after a reset.
+- **Distinguishes requests from commands.** Use `request` (`Request` in Go) for one attempt. The retrying `command` helper (`Command` in Go) reuses a UUIDv7 so botd can deduplicate attempts. On `outcome_unknown`, check the original daemon before retrying with the same ID.
 - **Starts nothing you did not ask for.** One connection, no background process. A bridge route runs the command you wrote. Starting botd when none answers is an option, off by default.
-- **Reads only the wire.** Never botd's files, database or harnesses.
+- **Reads daemon state over Wire.** Host configuration selects a route. No database or harness access is needed.
 
 ## Peer worker requests
 
