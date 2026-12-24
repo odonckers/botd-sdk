@@ -375,6 +375,67 @@
       },
       "pattern": "^[a-z0-9-]{1,64}$"
     },
+    "BotSettingEdit": {
+      "description": "The only fields a conditional bot form may submit.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set_description"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "clear_description"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set_avatar"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "clear_avatar"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      ]
+    },
     "CallId": {
       "description": "The id a request and its response or error share. The client picks it\nand must not reuse one on a connection while its request is open.",
       "type": "integer",
@@ -674,6 +735,11 @@
           "description": "Read and subscribe.",
           "type": "string",
           "const": "observer"
+        },
+        {
+          "description": "Scoped directory access. Proposals require a separate grant.",
+          "type": "string",
+          "const": "guest"
         }
       ]
     },
@@ -982,6 +1048,51 @@
       "description": "A model name as the harness reports it.",
       "type": "string"
     },
+    "ModelPreviewChoice": {
+      "description": "A proposed selection, never the bot's saved options.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "select"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "model"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "inherit"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "options_only"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        }
+      ]
+    },
     "ModelSelection": {
       "description": "A model and its per-model options, such as reasoning effort.\n\nOptions are an open list of the descriptors the harness advertises, so a\nnew harness option needs no new field.",
       "type": "object",
@@ -1289,6 +1400,337 @@
       "description": "What a request asks for. Its `method` names it.\n\nA server answers a request whose method it does not know with an\n`unknown_method` error under the request's id, and one whose fields do\nnot fit its method with `malformed`, and keeps the connection open.",
       "oneOf": [
         {
+          "type": "object",
+          "properties": {
+            "enrollment": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string",
+              "const": "revoke_peer_link"
+            },
+            "receiver_issuer": {
+              "type": "string"
+            },
+            "receiver_key": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0
+              },
+              "maxItems": 32,
+              "minItems": 32
+            },
+            "receiver_name": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "sender_issuer": {
+              "type": "string"
+            },
+            "sender_key": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0
+              },
+              "maxItems": 32,
+              "minItems": 32
+            },
+            "sender_name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "receiver_name",
+            "receiver_issuer",
+            "receiver_key",
+            "sender_name",
+            "sender_issuer",
+            "sender_key",
+            "enrollment",
+            "revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "method": {
+              "type": "string",
+              "const": "review_peer_restage"
+            },
+            "parent": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "method",
+            "parent",
+            "command",
+            "task"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "method": {
+              "type": "string",
+              "const": "restage_peer_task"
+            },
+            "parent": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "review": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "method",
+            "parent",
+            "command",
+            "task",
+            "review"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "method": {
+              "type": "string",
+              "const": "review_peer_send"
+            },
+            "parent": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "method",
+            "parent",
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "method": {
+              "type": "string",
+              "const": "send_peer_task"
+            },
+            "parent": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "review": {
+              "$ref": "#/$defs/CommandId"
+            }
+          },
+          "required": [
+            "method",
+            "parent",
+            "command",
+            "review"
+          ]
+        },
+        {
+          "description": "Local operator history, with no remote access or action.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "read_peer_decision"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "method",
+            "task"
+          ]
+        },
+        {
+          "description": "Local operator only. No side effects or remote lookup.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "review_peer_task"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "method",
+            "task"
+          ]
+        },
+        {
+          "description": "Single-use review bound to this connection. Records intent only.",
+          "type": "object",
+          "properties": {
+            "approve": {
+              "type": "boolean"
+            },
+            "method": {
+              "type": "string",
+              "const": "decide_peer_task"
+            },
+            "review": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "method",
+            "task",
+            "review",
+            "approve"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bot": {
+              "$ref": "#/$defs/BotId"
+            },
+            "method": {
+              "type": "string",
+              "const": "read_bot_settings"
+            }
+          },
+          "required": [
+            "method",
+            "bot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bot": {
+              "$ref": "#/$defs/BotId"
+            },
+            "choice": {
+              "$ref": "#/$defs/ModelPreviewChoice"
+            },
+            "expected_revision": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string",
+              "const": "preview_bot_model"
+            }
+          },
+          "required": [
+            "method",
+            "bot",
+            "expected_revision",
+            "choice"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bot": {
+              "$ref": "#/$defs/BotId"
+            },
+            "edits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BotSettingEdit"
+              }
+            },
+            "expected_revision": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string",
+              "const": "save_bot_settings"
+            }
+          },
+          "required": [
+            "method",
+            "bot",
+            "expected_revision",
+            "edits"
+          ]
+        },
+        {
+          "description": "Only bots explicitly offered in the authenticated directory.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "list_contacts"
+            }
+          },
+          "required": [
+            "method"
+          ]
+        },
+        {
+          "description": "One exact human address on this daemon. Never prefix search.",
+          "type": "object",
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/Address"
+            },
+            "method": {
+              "type": "string",
+              "const": "resolve_contact"
+            }
+          },
+          "required": [
+            "method",
+            "address"
+          ]
+        },
+        {
+          "description": "Full administrative shell for operators only.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "subscribe_management"
+            },
+            "subscription": {
+              "$ref": "#/$defs/SubscriptionId"
+            }
+          },
+          "required": [
+            "method",
+            "subscription"
+          ]
+        },
+        {
           "description": "Starts a subscription. Without `after`, or when the server cannot\nresume from it, a snapshot follows; otherwise only the events after\n`after` follow. The response says which.",
           "type": "object",
           "properties": {
@@ -1335,6 +1777,22 @@
           "required": [
             "method",
             "subscription"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "inspect_turn"
+            },
+            "thread": {
+              "$ref": "#/$defs/ThreadId"
+            }
+          },
+          "required": [
+            "method",
+            "thread"
           ]
         },
         {
@@ -1652,7 +2110,7 @@
           ]
         },
         {
-          "description": "Runs one command of `bot` as the bot an agent runs for: `configure`,\n`start_session`, `list_sessions`, `read_session`, `message_session` or\n`stop_session`, with the arguments the tool takes.\nIt is an agent's request, answered by the same code the agent tool\nendpoint calls, so a command has the rules and the held steps of the\ntool.",
+          "description": "Runs one command of `botd` as the bot an agent runs for: `configure`,\n`start_session`, `list_sessions`, `read_session`, `message_session` or\n`stop_session`, with the arguments the tool takes.\nIt is an agent's request, answered by the same code the agent tool\nendpoint calls, so a command has the rules and the held steps of the\ntool.",
           "type": "object",
           "properties": {
             "arguments": {
@@ -1732,6 +2190,187 @@
           },
           "required": [
             "method"
+          ]
+        },
+        {
+          "description": "Approve this exact submitted record and model. Local operator only.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "run_proposal"
+            },
+            "model": {
+              "type": "string"
+            },
+            "reviewed": {
+              "$ref": "#/$defs/TaskProposal"
+            }
+          },
+          "required": [
+            "method",
+            "reviewed",
+            "model"
+          ]
+        },
+        {
+          "description": "Release the reviewed answer to the submitting device. Local operator only.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "release_proposal"
+            },
+            "reviewed": {
+              "$ref": "#/$defs/TaskProposal"
+            }
+          },
+          "required": [
+            "method",
+            "reviewed"
+          ]
+        },
+        {
+          "description": "Fetch an answer after release. Only the original guest device.",
+          "type": "object",
+          "properties": {
+            "bot": {
+              "$ref": "#/$defs/BotId"
+            },
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "method": {
+              "type": "string",
+              "const": "read_proposal_answer"
+            }
+          },
+          "required": [
+            "method",
+            "command",
+            "bot"
+          ]
+        },
+        {
+          "description": "Reserve one proposal for a currently paired guest. Local operator only.",
+          "type": "object",
+          "properties": {
+            "bot": {
+              "$ref": "#/$defs/BotId"
+            },
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "device": {
+              "$ref": "#/$defs/DeviceName"
+            },
+            "method": {
+              "type": "string",
+              "const": "grant_proposal"
+            },
+            "person": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "command",
+            "device",
+            "person",
+            "bot"
+          ]
+        },
+        {
+          "description": "Inspect a slot, including any untrusted prompt. Local operator only.",
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "method": {
+              "type": "string",
+              "const": "read_proposal"
+            }
+          },
+          "required": [
+            "method",
+            "command"
+          ]
+        },
+        {
+          "description": "Permanently close a slot. Local operator only.",
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "method": {
+              "type": "string",
+              "const": "revoke_proposal"
+            }
+          },
+          "required": [
+            "method",
+            "command"
+          ]
+        },
+        {
+          "description": "Fill a slot as the invited guest. This never starts work.",
+          "type": "object",
+          "properties": {
+            "bot": {
+              "$ref": "#/$defs/BotId"
+            },
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "method": {
+              "type": "string",
+              "const": "propose_task"
+            },
+            "prompt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "command",
+            "bot",
+            "prompt"
+          ]
+        },
+        {
+          "description": "Invites a directory guest. Only the local operator may issue this code.",
+          "type": "object",
+          "properties": {
+            "bots": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BotId"
+              }
+            },
+            "expires_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "method": {
+              "type": "string",
+              "const": "create_guest_code"
+            },
+            "person": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "person",
+            "bots",
+            "expires_at"
           ]
         },
         {
@@ -1883,6 +2522,118 @@
       },
       "required": [
         "task"
+      ]
+    },
+    "TaskProposal": {
+      "description": "An owner-reserved slot for one untrusted proposal. Never an execution grant.",
+      "type": "object",
+      "properties": {
+        "bot": {
+          "$ref": "#/$defs/BotId"
+        },
+        "command": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "device": {
+          "$ref": "#/$defs/DeviceName"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "person": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revoked_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "submitted_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "device",
+        "person",
+        "bot",
+        "created_at",
+        "expires_at"
+      ]
+    },
+    "TextRun": {
+      "description": "An immutable execution claim. No finish time means the outcome may be unknown.",
+      "type": "object",
+      "properties": {
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "released_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "started_at"
       ]
     },
     "ThreadCommand": {
@@ -2129,16 +2880,21 @@
       "description": "What started a thread, so it can be found again by how it began.",
       "oneOf": [
         {
-          "description": "A session started from the TUI or with `bot new`.",
+          "description": "A session started from the TUI or with `botd new`.",
           "type": "string",
           "const": "session"
         },
         {
-          "description": "A quick question asked with `bot ask`.",
+          "description": "A quick question asked with `botd ask`.",
           "type": "string",
           "const": "ask"
         }
       ]
+    },
+    "Timestamp": {
+      "description": "Milliseconds since the Unix epoch, UTC. Always supplied by the caller.",
+      "type": "integer",
+      "format": "int64"
     },
     "ToolKind": {
       "description": "A kind of tool an agent may use, in botd's own terms. Each harness\nadapter maps a set of kinds to its CLI's own controls.",

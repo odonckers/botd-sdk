@@ -52,16 +52,15 @@ extension Client {
             guard parts[1] == hello.server else { return .available([]) }
             body = ["method": .string("resolve_contact"), "address": .string(address)]
         }
-        let response: Wire.ResponseBody
+        let raw: JSONValue
         do {
-            response = try await request(.other(.object(body)))
+            raw = try await projection(body)
         } catch let error as BotdError where error.code.rawValue == "unknown_method" {
             guard directorySession?.id == session.id else { throw BotdError(.unavailable, "Connection changed.") }
             return .unsupported
         }
         guard directorySession?.id == session.id else { throw BotdError(.unavailable, "Connection changed.") }
-        guard case .other(let raw) = response,
-            let answer = try? JSONDecoder().decode(DirectoryAnswer.self, from: JSONEncoder().encode(raw)),
+        guard let answer = try? JSONDecoder().decode(DirectoryAnswer.self, from: JSONEncoder().encode(raw)),
             answer.kind == "contacts", address == nil || answer.entries.count <= 1
         else { throw invalid }
         var ids = Set<Wire.BotId>()

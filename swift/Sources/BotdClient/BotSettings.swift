@@ -41,9 +41,9 @@ extension Client {
         guard let live = directorySession else { throw BotdError(.notConnected, "No active daemon.") }
         guard live.hello.role == .operator else { throw BotdError(.forbidden, "Operator required.") }
         guard live.id == session else { throw BotdError("config_conflict", "Read the settings again.") }
-        let response: Wire.ResponseBody
+        let raw: JSONValue
         do {
-            response = try await request(.other(.object(body)))
+            raw = try await projection(body)
         } catch {
             let code = (error as? BotdError)?.code.rawValue ?? ""
             let known = ["unknown_method", "config_conflict", "invalid_config", "forbidden",
@@ -51,7 +51,6 @@ extension Client {
             throw BotdError(known.contains(code) ? .init(code) : .unavailable, "Could not confirm bot settings.")
         }
         guard directorySession?.id == session else { throw BotdError(.unavailable, "Connection changed.") }
-        guard case .other(let raw) = response else { throw invalidForm }
         return raw
     }
 

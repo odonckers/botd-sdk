@@ -412,7 +412,10 @@ func (c *Client) exchangeOn(ctx context.Context, body any, session <-chan struct
 	}
 	c.nextCall++
 	answer := make(chan reply, 1)
-	c.pending[id] = pending{reply: answer}
+	// ReadBotSettings validates the original JSON one control at a time.
+	// A typed Request must still decode the entire generated response.
+	projected, _ := body.(map[string]any)
+	c.pending[id] = pending{reply: answer, projectSettings: projected["method"] == "read_bot_settings"}
 	c.queue(data)
 	c.mu.Unlock()
 	select {

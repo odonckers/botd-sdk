@@ -53,6 +53,29 @@ public actor Client {
         "create_pairing_code": "pairing_code",
         "list_devices": "devices",
         "revoke_device": "device_revoked",
+        "revoke_peer_link": "peer_link_revoked",
+        "review_peer_restage": "peer_send_review",
+        "restage_peer_task": "peer_restage_attempted",
+        "review_peer_send": "peer_send_review",
+        "send_peer_task": "peer_sent",
+        "read_peer_decision": "peer_decision_status",
+        "review_peer_task": "peer_task_review",
+        "decide_peer_task": "peer_task_decision",
+        "read_bot_settings": "bot_settings",
+        "preview_bot_model": "bot_model_impact",
+        "save_bot_settings": "bot_settings_saved",
+        "list_contacts": "contacts",
+        "resolve_contact": "contacts",
+        "subscribe_management": "subscribed",
+        "inspect_turn": "turn_observation",
+        "run_proposal": "proposal",
+        "release_proposal": "proposal",
+        "read_proposal_answer": "proposal_answer",
+        "grant_proposal": "proposal",
+        "read_proposal": "proposal",
+        "revoke_proposal": "proposal",
+        "propose_task": "proposal_received",
+        "create_guest_code": "pairing_code",
     ]
 
     typealias Dial = @Sendable () async throws -> Link
@@ -391,15 +414,28 @@ public actor Client {
         waiters = [:]
     }
 
-    private func call(_ body: Wire.RequestBody, deadline: Date?, unknown: BotdError? = nil) async throws
+    // Settings and contacts validate each control against the original JSON.
+    // A newer control can have a shape the generated client does not know.
+    func projection(_ body: [String: JSONValue]) async throws -> JSONValue {
+        let reply = try await call(.other(.object(body)), deadline: nil, projected: true)
+        guard case .other(let value) = reply else { throw BotdError(.malformed, "Invalid projection.") }
+        return value
+    }
+
+    private func call(
+        _ body: Wire.RequestBody, deadline: Date?, unknown: BotdError? = nil, projected: Bool = false
+    ) async throws
         -> Wire.ResponseBody
     {
         if closed { throw BotdError(.notConnected, "The client is closed.") }
         guard live != nil else { throw BotdError(.notConnected, "Not connected to botd, so nothing was sent.") }
+        if body.method == "subscribe_management" {
+            throw BotdError(.unexpected, "Use the operator management view.")
+        }
         let id = nextCall
         nextCall += 1
         let answer: Wire.ResponseBody = try await withCheckedThrowingContinuation { continuation in
-            pending[id] = .request(continuation)
+            pending[id] = .request(continuation, projected: projected)
             send(.request(.init(body: body, id: id)))
             if let deadline {
                 let late = unknown ?? BotdError(.outcomeUnknown, "botd did not answer in time.")
@@ -409,6 +445,7 @@ public actor Client {
                 }
             }
         }
+        if projected { return answer }
         let expected = Client.answers[body.method]
         if let expected, answer.kind != expected {
             throw BotdError(.unexpected, "botd answered \(body.method) with \(answer.kind), not \(expected).")
@@ -417,7 +454,7 @@ public actor Client {
     }
 
     private func expire(_ id: Wire.CallId, _ error: BotdError) {
-        guard case .request(let continuation) = pending[id] else { return }
+        guard case .request(let continuation, _) = pending[id] else { return }
         pending.removeValue(forKey: id)
         continuation.resume(throwing: error)
     }
@@ -594,7 +631,7 @@ public actor Client {
         let open = pending
         pending = [:]
         for (_, call) in open {
-            if case .request(let continuation) = call {
+            if case .request(let continuation, _) = call {
                 continuation.resume(throwing: BotdError(
                     .outcomeUnknown, "The connection dropped before botd answered: \(error.message)"))
             }
@@ -656,6 +693,20 @@ public actor Client {
     // MARK: Frames from the server
 
     private func receive(_ data: Data) {
+        // Only the specific pending projection can bypass typed decoding.
+        // Ordinary requests and subscriptions keep their strict wire types.
+        if !pending.isEmpty, let head = try? JSONDecoder().decode(FrameHead.self, from: data),
+           head.type == "response", let id = head.id,
+           case .request(let continuation, projected: true) = pending[id] {
+            pending.removeValue(forKey: id)
+            struct Envelope: Decodable { let body: JSONValue }
+            guard let reply = try? JSONDecoder().decode(Envelope.self, from: data) else {
+                continuation.resume(throwing: BotdError(.malformed, "Invalid projection."))
+                return
+            }
+            continuation.resume(returning: .other(reply.body))
+            return
+        }
         let frame: Wire.ServerFrame
         do {
             frame = try decodeFrame(data)
@@ -666,7 +717,7 @@ public actor Client {
         switch frame {
         case .response(let response):
             let call = pending.removeValue(forKey: response.id)
-            if case .request(let continuation) = call { continuation.resume(returning: response.body) }
+            if case .request(let continuation, _) = call { continuation.resume(returning: response.body) }
             // A resumed subscription gets no snapshot: it is live as it stands.
             if case .subscribe(let sub, let wire) = call, sub.wire == wire,
                case .subscribed(let subscribed) = response.body, subscribed.resumed
@@ -679,7 +730,7 @@ public actor Client {
                 return
             }
             let call = pending.removeValue(forKey: id)
-            if case .request(let continuation) = call { continuation.resume(throwing: BotdError(error)) }
+            if case .request(let continuation, _) = call { continuation.resume(throwing: BotdError(error)) }
             if case .subscribe(let sub, let wire) = call, sub.wire == wire {
                 sub.wire = nil
                 if sub.managementAuthority != nil { subs.removeAll { $0 === sub } }
@@ -720,7 +771,7 @@ public actor Client {
         }
         if let id = head.id, head.type == "response" || head.type == "error" {
             let call = pending.removeValue(forKey: id)
-            if case .request(let continuation) = call {
+            if case .request(let continuation, _) = call {
                 continuation.resume(throwing: BotdError(.unexpected, "botd's answer could not be read: \(error)"))
             }
             if case .subscribe(let sub, let wire) = call, sub.wire == wire { restart(sub) }
@@ -731,7 +782,7 @@ public actor Client {
 }
 
 private enum Pending {
-    case request(CheckedContinuation<Wire.ResponseBody, Error>)
+    case request(CheckedContinuation<Wire.ResponseBody, Error>, projected: Bool)
     case subscribe(AnySub, wire: Wire.SubscriptionId)
     case ignore
 }
