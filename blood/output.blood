@@ -1,0 +1,43 @@
+namespace botlib.client
+
+/// A correlated read. The result is the complete Wire ItemResult or null.
+pub struct Output {
+    pub item: str = "",
+    pub state: str = "",
+    pub error: str = "",
+    pub result: std.json.Value = .Null,
+}
+
+/// Fetch a result without changing command or answer state.
+pub fn Client.item_output(mut c: Client, epoch: u64, item: str) -> std.bytes.Bytes {
+    if !c.live || !c.exists || c.epoch != epoch || c.host.role != "operator"
+        || !uuid(item) || c.output.state == "pending" { return std.bytes.Bytes.new() }
+    let data = botlib.item_output(c.call + 1, c.thread, item)
+    if !data.is_empty() {
+        c.call += 1
+        c.output_call = c.call
+        c.output = Output { item: item.clone(), state: "pending" }
+    }
+    data
+}
+
+priv fn output_reply(mut c: Client, body: std.json.Value, code: str) {
+    c.output_call = 0
+    if !code.is_empty() {
+        c.output.state = "error"
+        c.output.error = code.clone()
+        return
+    }
+    let result = botlib.field(body, "result")
+    let kind = botlib.text(result, "kind")
+    let exit = botlib.field(result, "exit_code")
+    let command = kind == "command" && botlib.field(result, "output").as_str() is .Some(_)
+        && (exit.is_null() || exit.as_i64() is .Some(_))
+    let tool = kind == "tool" && result.get_view("output") is .Some(_) && botlib.field(result, "is_error").as_bool() is .Some(_)
+    if botlib.text(body, "kind") != "item_output" || (!result.is_null() && !command && !tool) {
+        failure(mut c, "malformed")
+        return
+    }
+    c.output.state = if result.is_null() { "absent" } else { "ready" }
+    c.output.result = result
+}
