@@ -42,6 +42,14 @@ pub struct Contact {
     pub label: str = "",
 }
 
+/// A closed agent decision included in a snapshot. Free text stays private.
+@derive(std.Json) pub struct Decision {
+    pub id: str,
+    pub state: str,
+    pub answer: str = "",
+    pub option: str = "",
+}
+
 /// A daemon-offered answer, preserving its opaque ID separately from the label.
 @derive(std.Json) pub struct Choice {
     pub id: str,
@@ -86,6 +94,7 @@ pub struct Client {
     pub streaming: Vec<Item> = [],
     pub pending: Vec<Pending> = [],
     pub resolved: Vec<Resolved> = [],
+    pub decisions: Vec<Decision> = [],
     priv request_order: Map<str, u64> = Map.new(),
     pub inflight: str = "",
     pub unknown: str = "",

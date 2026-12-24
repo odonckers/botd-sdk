@@ -56,8 +56,8 @@ test "create preserves options, rejects stale input and never retries an uncerta
     let command = botlib.field(body, "command")
     assert botlib.text(command, "title") == spec.title && botlib.text(command, "permission_mode") == "approval_required"
     assert botlib.text(botlib.field(botlib.field(command, "model"), "options"), "effort") == "low"
-    let _ = receive(mut c, r#"{"type":"response","id":2,"body":{"kind":"outcome","result":"rejected","rejection":{"type":"project_not_found"}}}"#)
-    assert c.error == "project_not_found" && c.result == "rejected" && c.live
+    let _ = receive(mut c, r#"{"type":"response","id":2,"body":{"kind":"outcome","result":"rejected","rejection":{"type":"already_exists"}}}"#)
+    assert c.error == "already_exists" && c.result == "rejected" && c.live
     let next = c.epoch
     assert !c.create_session(next, BOT, CMD, spec).is_empty()
     c.lost()
@@ -88,4 +88,53 @@ test "output correlates independently from answers and clears on resync" {
     let _ = receive(mut c, r#"{"type":"resync","subscription":1,"reason":"lag"}"#)
     let _ = receive(mut c, r#"{"type":"response","id":5,"body":{"kind":"item_output"}}"#)
     assert c.output.state.is_empty() && !c.live
+}
+
+test "reopen validates project and optional role before publishing the view" {
+    let c = inventory("local")
+    assert !managed(mut c, "operator").is_empty()
+    let row = "{\"id\":\"$THREAD\",\"project\":\"$BOT\",\"archived\":false}"
+    let _ = receive(mut c, "{\"type\":\"snapshot\",\"subscription\":1,\"sequence\":7,\"body\":{\"kind\":\"shell\",\"threads\":[$row]}}")
+    let session = c.reopen(c.epoch, THREAD) ?? open("")
+    let snap = "{\"type\":\"snapshot\",\"subscription\":1,\"sequence\":8,\"body\":{\"kind\":\"thread\",\"stream\":{\"id\":\"$THREAD\",\"version\":1,\"thread\":{\"id\":\"$THREAD\",\"project\":\"$BOT\",\"turns\":[],\"items\":[],\"requests\":[]}}}}"
+    assert !managed(mut session, "operator").is_empty()
+    let _ = receive(mut session, snap)
+    assert session.live && session.thread == THREAD
+    for role in ["null", r#"{"type":"standing"}"#, r#"{"type":"worker"}"#, r#"{"type":"unknown"}"#] {
+        assert !managed(mut session, "operator").is_empty()
+        let _ = receive(mut session, snap.replace("\"turns\"", "\"role\":$role,\"turns\""))
+        assert session.closed && session.error == "identity_changed"
+    }
+    assert !managed(mut session, "operator").is_empty()
+    let _ = receive(mut session, snap.replace(BOT, LOG))
+    assert session.closed && session.error == "identity_changed"
+    assert managed(mut session, "observer").is_empty() && session.error == "identity_changed"
+}
+
+test "duplicate thread IDs and malformed item output fail closed" {
+    let list = inventory("local")
+    assert !managed(mut list, "operator").is_empty()
+    let row = "{\"id\":\"$THREAD\",\"project\":\"$BOT\",\"archived\":false}"
+    let _ = receive(mut list, "{\"type\":\"snapshot\",\"subscription\":1,\"body\":{\"kind\":\"shell\",\"threads\":[$row,$row]}}")
+    assert list.closed && list.error == "malformed" && list.threads.is_empty()
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let epoch = c.epoch
+    assert !c.item_output(epoch, BOT).is_empty()
+    let _ = receive(mut c, r#"{"type":"response","id":2,"body":{"kind":"item_output","result":{"kind":"tool","output":"x"}}}"#)
+    assert c.closed && c.error == "malformed" && c.output.state.is_empty()
+}
+
+test "agent answers stay separate from harness choices and vanish on a gap" {
+    let c = open("t")
+    connect(mut c)
+    let raw = r#"{"type":"snapshot","subscription":1,"sequence":3,"body":{"kind":"thread","stream":{"id":"t","version":2,"thread":{"id":"t","turns":[],"items":[],"requests":[],"decisions":[{"id":"d","state":"answered","options":["left","right"],"answer":{"kind":"choose","option":"right"}},{"id":"e","state":"answered","answer":{"kind":"text","text":"private"}},{"id":"f","state":"withdrawn"}]}}}}"#
+    let _ = receive(mut c, raw)
+    assert c.live && c.pending.is_empty() && c.resolved.is_empty()
+    assert c.decisions.len() == 3 && c.decisions[0].option == "right"
+    assert c.decisions[1].answer == "text" && c.decisions[1].option.is_empty()
+    assert c.decisions[2].state == "withdrawn"
+    let _ = receive(mut c, r#"{"type":"event","subscription":1,"sequence":6,"previous":5,"body":{"kind":"thread","version":4}}"#)
+    assert !c.live && c.decisions.is_empty()
 }

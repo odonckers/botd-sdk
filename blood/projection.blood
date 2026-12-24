@@ -101,10 +101,24 @@ priv fn restore(mut c: Client, stream: std.json.Value) -> bool {
             c.resolved.push(done)
         }
     }
+    if !decisions.is_null() && !decisions.is_array() { return false }
+    let seen: Map<str, bool> = Map.new()
     for i in 0..decisions.len() {
         let row = decisions.at(i) ?? .Null
-        if botlib.text(row, "state") == "open" {
-            c.pending.push(choice_request(botlib.text(row, "id"), "", row, true))
+        let id = botlib.text(row, "id")
+        if id.is_empty() || seen.contains(id) || c.request_order.contains(id) { return false }
+        seen.insert(id.clone(), true)
+        let state = botlib.text(row, "state")
+        if state == "open" {
+            c.pending.push(choice_request(id, "", row, true))
+        } else if state == "withdrawn" {
+            c.decisions.push(Decision { id: id, state: state })
+        } else if state == "answered" {
+            let answer = botlib.field(row, "answer")
+            let kind = botlib.text(answer, "kind")
+            let option = if kind == "choose" { botlib.text(answer, "option") } else { "" }
+            if option.is_empty() && (kind != "text" || botlib.field(answer, "text").as_str() is .None) { return false }
+            c.decisions.push(Decision { id: id, state: state, answer: kind, option: option })
         }
     }
     true

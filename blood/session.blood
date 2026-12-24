@@ -11,6 +11,7 @@ priv fn subscribe(mut c: Client, mut out: std.bytes.Bytes, detach: bool) {
     c.live = false
     c.pending.clear()
     c.resolved.clear()
+    c.decisions.clear()
     c.request_order.clear()
     for t in mut c.turns { t.outcome = "" }
     c.streaming.clear()
@@ -70,7 +71,7 @@ priv fn reply(mut c: Client, mut out: std.bytes.Bytes, v: std.json.Value, failed
         }
         c.inflight = ""
         c.epoch += 1
-        if c.error == "request_not_open" || c.error == "decision_not_open" {
+        if !c.catalog && (c.error == "request_not_open" || c.error == "decision_not_open") {
             subscribe(mut c, mut out, true)
         }
     }
@@ -106,8 +107,8 @@ priv fn apply(mut c: Client, f: botlib.Frame, mut out: std.bytes.Bytes) {
             return
         }
         c.host = host
+        if c.target is .None { c.binding = c.host.clone() }
         if c.catalog {
-            c.binding = c.host.clone()
             c.sub = 1
             c.call = 1
             c.subscribe_call = 1
