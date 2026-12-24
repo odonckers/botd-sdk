@@ -154,7 +154,11 @@ priv fn resolved(p: Pending, resolution: std.json.Value) -> Option<Resolved> {
     let selected = botlib.text(answer, "option")
     for choice in p.options {
         if choice.id == selected {
-            if !done.option.is_empty() { return .None }
+            // The recorded ID survives even when it cannot identify a single label.
+            if !done.option.is_empty() {
+                done.label = ""
+                return .Some(done)
+            }
             done.option = choice.id.clone()
             done.label = choice.label.clone()
         }
