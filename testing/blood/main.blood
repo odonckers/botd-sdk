@@ -5,6 +5,19 @@ pub fn step(mut c: botlib.client.Client, v: std.json.Value) -> std.bytes.Bytes {
     let epoch = botlib.field(v, "epoch").as_u64() ?? 0
     let cmd = botlib.text(v, "command")
     let turn = botlib.text(v, "turn")
+    if op == "create" {
+        let spec = botlib.client.Session {
+            project: botlib.text(v, "project"), title: botlib.text(v, "title"),
+            model: botlib.text(v, "model"), profile: botlib.text(v, "profile"),
+        }
+        return c.create_session(epoch, cmd, botlib.text(v, "thread"), spec)
+    }
+    if op == "reopen" {
+        let .Some(next) = c.reopen(epoch, botlib.text(v, "thread")) else { return std.bytes.Bytes.new() }
+        c = next
+        return c.start()
+    }
+    if op == "output" { return c.item_output(epoch, botlib.text(v, "item")) }
     if op == "open" { return c.start() }
     if op == "reconciled" { let _ = c.reconciled(epoch, cmd) }
     if op == "lost" { c.lost() }
@@ -28,7 +41,9 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.
     }
     let direct = args[0] == "--local"
     let at: u64 = if direct { 2 } else { 0 }
-    let c = if args.len() == at + 2 { botlib.client.resolve(args[at], args[at + 1]) } else { botlib.client.open(args[at]) }
+    let c = if args.len() == at + 2 && args[at + 1] == "--inventory" {
+        botlib.client.inventory(args[at])
+    } else if args.len() == at + 2 { botlib.client.resolve(args[at], args[at + 1]) } else { botlib.client.open(args[at]) }
     provide { std.os.Libc } {
         let s = botlib.local.session(if direct { args[1].clone() } else { "" }, move c)
         defer botlib.local.Session.close(move s)
@@ -58,5 +73,7 @@ priv fn report(c: botlib.client.Client, out: std.bytes.Bytes) needs { std.sys.St
     let status = ",\"error\":${std.json.encode(c.error)},\"result\":${std.json.encode(c.result)},\"unknown\":${std.json.encode(c.unknown)}"
     let state = ",\"turns\":${std.json.encode(c.turns)},\"items\":${std.json.encode(c.items)},\"pending\":${std.json.encode(c.pending)},\"streaming\":${std.json.encode(c.streaming)}"
     let target = ",\"thread\":${std.json.encode(c.thread)},\"bot\":${std.json.encode(c.contact.bot)},\"log\":${std.json.encode(c.host.log_id)},\"tasks\":${std.json.encode(c.tasks)}"
-    std.sys.Stdio.write_out("$info$status$state$target}\n")?
+    let list = ",\"bots\":${std.json.encode(c.bots)},\"threads\":${std.json.encode(c.threads)}"
+    let read = ",\"output_state\":${std.json.encode(c.output.state)},\"output\":${c.output.result.encode()},\"resolved\":${std.json.encode(c.resolved)}"
+    std.sys.Stdio.write_out("$info$status$state$target$list$read}\n")?
 }

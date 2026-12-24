@@ -147,9 +147,13 @@ priv fn apply(mut c: Client, f: botlib.Frame, mut out: std.bytes.Bytes) {
             failure(mut c, "malformed")
             return
         }
-        if !c.route.is_empty() {
-            let role = botlib.field(botlib.field(botlib.field(body, "stream"), "thread"), "role")
-            if !c.exists || botlib.text(role, "type") != "session" || !c.contact.bot.is_empty() || !c.contact.task.is_empty() {
+        if !c.project.is_empty() {
+            let row = botlib.field(botlib.field(body, "stream"), "thread")
+            // Wire omits the default session role. An explicit null is invalid.
+            let role = botlib.field(row, "role")
+            if !c.exists || botlib.text(row, "project") != c.project
+                || (row.get_view("role") is .Some(_) && botlib.text(role, "type") != "session")
+                || !c.contact.bot.is_empty() || !c.contact.task.is_empty() {
                 failure(mut c, "identity_changed")
                 return
             }

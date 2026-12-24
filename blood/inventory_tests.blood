@@ -11,3 +11,81 @@ test "a reopened session rejects a changed log before subscribing" {
     assert receive(mut c, "{\"type\":\"hello\",\"protocol\":1,\"server\":\"server\",\"role\":\"operator\",\"log_id\":\"$BOT\",\"heartbeat_ms\":5000}").is_empty()
     assert c.closed && c.error == "identity_changed"
 }
+
+priv const CMD: str = "00000000-0000-7000-8000-000000000004"
+
+priv fn listed(mut c: Client) {
+    assert !managed(mut c, "operator").is_empty()
+    let bot = "{\"id\":\"$BOT\",\"name\":\"chief\",\"standing_thread\":\"$THREAD\"}"
+    let row = "{\"id\":\"$THREAD\",\"bot\":\"$BOT\",\"project\":\"$LOG\",\"archived\":false}"
+    let _ = receive(mut c, "{\"type\":\"snapshot\",\"subscription\":1,\"sequence\":7,\"body\":{\"kind\":\"shell\",\"bots\":[$bot],\"threads\":[$row]}}")
+    assert c.live && c.bots[0].standing_thread == THREAD && c.threads[0].bot == BOT
+}
+
+test "inventory applies changes once and drops authority on a gap" {
+    let c = inventory("local")
+    assert managed(mut c, "observer").is_empty() && c.error == "forbidden"
+    listed(mut c)
+    let old = c.epoch
+    assert c.reopen(old, THREAD) is .None
+    let row = "{\"id\":\"$CMD\",\"project\":\"$LOG\",\"archived\":true,\"title\":\"saved\"}"
+    let update = "{\"type\":\"event\",\"subscription\":1,\"previous\":7,\"sequence\":10,\"body\":{\"kind\":\"shell\",\"changes\":[{\"kind\":\"thread_upserted\",\"thread\":$row},{\"kind\":\"bot_removed\",\"bot\":\"$BOT\"}]}}"
+    let _ = receive(mut c, update)
+    let now = c.epoch
+    let _ = receive(mut c, update)
+    assert c.epoch == now && c.bots.is_empty() && c.threads.len() == 2
+    assert c.threads[1].archived && c.threads[1].title == "saved"
+    assert c.reopen(old, CMD) is .None && c.reopen(now, CMD) is .Some(_)
+    let _ = receive(mut c, update.replace("\"sequence\":10", "\"sequence\":11"))
+    assert c.closed && c.error == "management_gap" && c.threads.is_empty()
+}
+
+test "create preserves options, rejects stale input and never retries an uncertain command" {
+    let c = inventory("local")
+    listed(mut c)
+    let spec = Session { project: LOG, profile: "default", model: "model", title: "a\"b" }
+    spec.options.insert("effort", "low")
+    let epoch = c.epoch
+    assert c.create_session(epoch, CMD, THREAD, spec).is_empty()
+    assert c.create_session(epoch - 1, CMD, LOG, spec).is_empty()
+    let data = c.create_session(epoch, CMD, BOT, spec)
+    let reader = botlib.Reader.new()
+    let frames = reader.read(data.view_of())
+    let body = botlib.field(frames[0].value, "body")
+    assert botlib.text(body, "thread") == BOT && botlib.text(body, "command_id") == CMD
+    let command = botlib.field(body, "command")
+    assert botlib.text(command, "title") == spec.title && botlib.text(command, "permission_mode") == "approval_required"
+    assert botlib.text(botlib.field(botlib.field(command, "model"), "options"), "effort") == "low"
+    let _ = receive(mut c, r#"{"type":"response","id":2,"body":{"kind":"outcome","result":"rejected","rejection":{"type":"project_not_found"}}}"#)
+    assert c.error == "project_not_found" && c.result == "rejected" && c.live
+    let next = c.epoch
+    assert !c.create_session(next, BOT, CMD, spec).is_empty()
+    c.lost()
+    listed(mut c)
+    let fresh = c.epoch
+    assert c.unknown == BOT && c.create_session(fresh, CMD, BOT, spec).is_empty()
+}
+
+test "output correlates independently from answers and clears on resync" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let epoch = c.epoch
+    assert !c.item_output(epoch, THREAD).is_empty()
+    assert c.item_output(epoch, BOT).is_empty()
+    assert !c.answer(epoch, "cmd", "r", "allow_once").is_empty()
+    let _ = receive(mut c, r#"{"type":"response","id":3,"body":{"kind":"outcome","result":"accepted","events":1}}"#)
+    assert c.output.state == "pending" && c.resolved.is_empty()
+    let _ = receive(mut c, r#"{"type":"response","id":2,"body":{"kind":"item_output","result":{"kind":"tool","output":{"value":3},"is_error":true}}}"#)
+    assert c.output.item == THREAD && c.output.state == "ready"
+    assert num(botlib.field(c.output.result, "output"), "value") == 3
+    let next = c.epoch
+    assert !c.item_output(next, BOT).is_empty()
+    let _ = receive(mut c, r#"{"type":"error","id":4,"code":"forbidden","message":"no"}"#)
+    assert c.output.state == "error" && c.output.error == "forbidden" && c.output.result.is_null()
+    assert c.result == "accepted" && c.error.is_empty()
+    assert !c.item_output(next, BOT).is_empty()
+    let _ = receive(mut c, r#"{"type":"resync","subscription":1,"reason":"lag"}"#)
+    let _ = receive(mut c, r#"{"type":"response","id":5,"body":{"kind":"item_output"}}"#)
+    assert c.output.state.is_empty() && !c.live
+}

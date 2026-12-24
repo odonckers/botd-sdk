@@ -47,7 +47,7 @@ pub fn Client.reopen(c: Client, epoch: u64, thread: str) -> Option<Client> {
     if !current(c, epoch) { return .None }
     for row in c.threads {
         if row.id == thread && row.bot.is_empty() && row.task.is_empty() {
-            return .Some(Client { thread: thread.clone(), route: c.route.clone(), binding: c.host.clone() })
+            return .Some(Client { thread: thread.clone(), project: row.project.clone(), route: c.route.clone(), binding: c.host.clone() })
         }
     }
     .None
