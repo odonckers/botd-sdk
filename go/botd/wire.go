@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // Protocol is the wire protocol version this package speaks.

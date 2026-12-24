@@ -3,7 +3,7 @@ package botd
 import (
 	"slices"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // Streaming is text streaming on one channel of an item that is not

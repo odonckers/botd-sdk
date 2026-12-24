@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"time"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // NewCommandID returns a new command id: a version 7 UUID, a millisecond

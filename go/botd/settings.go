@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // BotSettings holds one operator's saved projection. Nil Description means inherited.

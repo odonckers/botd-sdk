@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // fakeServer is a stand-in botd server on a temporary socket, for tests of

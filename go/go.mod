@@ -1,4 +1,4 @@
-module github.com/odonckers/botd-sdk/go
+module github.com/odonckers/botlib/go
 
 go 1.24
 

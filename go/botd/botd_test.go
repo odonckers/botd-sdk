@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // realBotd is the one server the tests share, started by the first test

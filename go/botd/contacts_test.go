@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 func TestContacts(t *testing.T) {

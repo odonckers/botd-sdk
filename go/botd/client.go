@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // answers says what each request method is answered with.

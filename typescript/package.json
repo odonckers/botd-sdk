@@ -6,10 +6,10 @@
   "author": "Owen Donckers",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/odonckers/botd-sdk.git",
+    "url": "git+https://github.com/odonckers/botlib.git",
     "directory": "typescript"
   },
-  "homepage": "https://github.com/odonckers/botd-sdk/tree/main/typescript#readme",
+  "homepage": "https://github.com/odonckers/botlib/tree/main/typescript#readme",
   "keywords": [
     "botd",
     "agents",
