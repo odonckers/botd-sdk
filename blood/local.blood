@@ -1,0 +1,98 @@
+namespace botlib.local
+
+/// Check the connected socket against an expected effective UID.
+pub fn verified(fd: std.os.Fd, expected: u32) -> bool needs { std.os.Libc } {
+    let .Ok(peer) = try std.os.unix_peer(fd) else { return false }
+    peer.uid() == expected
+}
+
+/// A single owner must close the descriptor, even after EOF or failure.
+pub linear struct Link {
+    priv fd: std.os.Fd,
+    priv failed: bool = false,
+}
+
+/// One bounded socket read. Data can contain partial or multiple frames.
+pub enum Read {
+    Data(std.bytes.Bytes),
+    Timeout,
+    Eof,
+    Error,
+}
+
+/// Connect once without waiting for a full backlog. No path or route fallback.
+pub fn open(path: str) -> Option<Link> needs { std.os.Libc } {
+    if !path.starts_with("/") { return .None }
+    let .Some(uid) = std.os.current_euid() else { return .None }
+    let .Ok(fd) = try std.os.unix_connect_nonblocking(path) else { return .None }
+    if !verified(fd, uid) {
+        std.os.close(move fd) ?? ()
+        return .None
+    }
+    .Some(Link { fd: move fd })
+}
+
+/// Release once. Never retry close on a potentially recycled descriptor.
+pub fn Link.close(move link: Link) needs { std.os.Libc } {
+    let Link { fd, .. } = move link
+    std.os.close(move fd) ?? ()
+}
+
+priv fn deadline(ms: u64) -> u64 {
+    std.perf.now_ns() + std.num.min(ms, 60000) * 1000000
+}
+
+priv fn wait(fd: std.os.Fd, events: i16, end: u64) -> i32 needs { std.os.Libc } {
+    loop {
+        let now = std.perf.now_ns()
+        let ms: u64 = if now >= end { 0 } else { (end - now + 999999) / 1000000 }
+        let rc = std.os.term_poll(fd.borrow().raw_fd(), events, ms.to_i32())
+        if rc != -std.os.EINTR { return rc }
+        if std.perf.now_ns() >= end { return 0 }
+    }
+}
+
+/// Wait at most 60 seconds. Zero polls immediately. EOF and errors are terminal.
+pub fn Link.read(mut link: Link, timeout_ms: u64) -> Read needs { std.os.Libc } {
+    if link.failed { return .Error }
+    let end = deadline(timeout_ms)
+    loop {
+        let rc = wait(link.fd, std.os.POLLIN, end)
+        if rc == 0 { return .Timeout }
+        if rc < 0 { link.failed = true; return .Error }
+        let buf = std.bytes.Bytes.zeroed(65536)
+        try {
+            let n = std.os.recv(link.fd, mut buf.slice_mut(0, 65536))?
+            if n == 0 { link.failed = true; return .Eof }
+            buf.truncate(n)
+            return .Data(move buf)
+        } catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN { link.failed = true; return .Error }
+                if std.perf.now_ns() >= end { return .Timeout }
+            }
+        }
+    }
+}
+
+/// Write all bytes within one budget. A failed prefix must never be replayed.
+pub fn Link.write(mut link: Link, bytes: [u8], timeout_ms: u64) -> bool needs { std.os.Libc } {
+    if link.failed { return false }
+    let end = deadline(timeout_ms)
+    let at: u64 = 0
+    while at < bytes.len() {
+        if at > 0 && std.perf.now_ns() >= end { break }
+        if wait(link.fd, std.os.POLLOUT, end) <= 0 { break }
+        try {
+            let n = std.os.send(link.fd, bytes[at..bytes.len()])?
+            if n == 0 { break }
+            at += n
+        } catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN || std.perf.now_ns() >= end { break }
+            }
+        }
+    }
+    link.failed = at != bytes.len()
+    !link.failed
+}

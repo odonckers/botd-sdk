@@ -1,4 +1,5 @@
 Package {
+    ffi: Ffi {}
     name: "probe"
     entry: "probe.main"
     deps: [Dep { name: "botlib", source: .Path { path: "../../blood" } }]
