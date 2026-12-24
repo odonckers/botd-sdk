@@ -1,0 +1,40 @@
+namespace botlib.client
+
+priv fn receive(mut c: Client, json: str) -> std.bytes.Bytes {
+    let raw = botlib.frame(json)
+    c.feed(raw.view_of())
+}
+
+priv fn connect(mut c: Client) {
+    assert !c.start().is_empty()
+    let attach = receive(mut c, r#"{"type":"hello","protocol":1,"server":"fake","role":"operator","log_id":"log","heartbeat_ms":1000}"#)
+    assert !attach.is_empty()
+}
+
+priv fn snapshot(mut c: Client) {
+    let raw = r#"{"type":"snapshot","subscription":1,"sequence":7,"body":{"kind":"thread","stream":{"id":"t","version":4,"thread":{"id":"t","title":"sample","turns":[{"id":"u","state":{"phase":"running"}}],"items":[],"requests":[{"id":"r","turn":"u","details":{"kind":"approval","summary":"run","options":[{"id":"allow_once","label":"Allow once"}]}}]}}}}"#
+    assert receive(mut c, raw).is_empty()
+    assert c.live
+    assert c.pending.len() == 1
+}
+
+test "gap invalidates approval even after a fresh snapshot" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let old = c.epoch
+    let gap = receive(mut c, r#"{"type":"event","subscription":1,"previous":8,"sequence":9,"body":{"kind":"thread","version":5}}"#)
+    assert !c.live && !gap.is_empty()
+    assert c.answer(old, "bad", "r", "allow_once").is_empty()
+    c.lost()
+    connect(mut c)
+    snapshot(mut c)
+    assert c.answer(old, "stale", "r", "allow_once").is_empty()
+    let current = c.epoch
+    assert c.answer(current, "no", "r", "forever").is_empty()
+    assert !c.answer(current, "yes", "r", "allow_once").is_empty()
+    assert c.answer(current, "twice", "r", "allow_once").is_empty()
+    c.lost()
+    assert c.unknown == "yes"
+    assert !c.live && c.pending.is_empty()
+}

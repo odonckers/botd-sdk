@@ -1,0 +1,164 @@
+namespace botlib.client
+
+/// One daemon-authenticated session scope. The route stays with the app.
+pub struct Host {
+    pub server: str = "",
+    pub role: str = "",
+    pub log_id: str = "",
+    pub heartbeat_ms: u64 = 0,
+}
+
+/// The bot and optional task behind a standing or worker thread.
+pub struct Contact {
+    pub bot: str = "",
+    pub task: str = "",
+}
+
+/// A transcript item or tool progress, with the daemon's item and turn IDs.
+@derive(std.Json) pub struct Item {
+    pub id: str,
+    pub turn: str,
+    pub kind: str,
+    pub text: str,
+    pub status: str,
+}
+
+/// A turn stays active until the daemon says otherwise.
+@derive(std.Json) pub struct Turn {
+    pub id: str,
+    pub phase: str,
+    pub interrupted: bool = false,
+}
+
+/// A daemon-offered answer, preserving its opaque ID separately from the label.
+@derive(std.Json) pub struct Choice {
+    pub id: str,
+    pub label: str,
+}
+
+/// An unresolved harness request or agent decision. Empty choices are read-only.
+@derive(std.Json) pub struct Pending {
+    pub id: str,
+    pub turn: str,
+    pub agent: bool,
+    pub summary: str,
+    pub options: Vec<Choice> = [],
+    pub details: str = "",
+}
+
+/// One thread on one ordered link. Capture epoch with every displayed action.
+pub struct Client {
+    pub thread: str,
+    pub host: Host = Host {},
+    pub contact: Contact = Contact {},
+    pub title: str = "",
+    pub live: bool = false,
+    pub epoch: u64 = 0,
+    pub sequence: u64 = 0,
+    pub version: u64 = 0,
+    pub items: Vec<Item> = [],
+    pub turns: Vec<Turn> = [],
+    pub streaming: Vec<Item> = [],
+    pub pending: Vec<Pending> = [],
+    pub inflight: str = "",
+    pub unknown: str = "",
+    pub result: str = "",
+    pub error: str = "",
+    pub closed: bool = true,
+    priv reader: botlib.Reader = botlib.Reader.new(),
+    priv sub: u64 = 0,
+    priv call: u64 = 0,
+    priv subscribe_call: u64 = 0,
+    priv action_call: u64 = 0,
+    priv spent: u64 = 0,
+    priv answered: str = "",
+}
+
+/// Create a client for an exact thread ID on a trusted route.
+pub fn open(thread: str) -> Client {
+    Client { thread: thread.clone() }
+}
+
+/// Drop authority immediately. A lost command is never automatically replayed.
+pub fn Client.lost(mut c: Client) {
+    if !c.inflight.is_empty() {
+        c.unknown = c.inflight.clone()
+        c.result = "outcome_unknown"
+    }
+    if !c.reader.complete() { c.error = "malformed" }
+    c = Client {
+        thread: c.thread.clone(), epoch: c.epoch + 1,
+        error: c.error.clone(), unknown: c.unknown.clone(), result: c.result.clone(),
+    }
+}
+
+/// Begin a fresh connection. Never feed bytes from the previous bridge afterward.
+pub fn Client.start(mut c: Client) -> std.bytes.Bytes {
+    c.lost()
+    c.closed = false
+    c.error = ""
+    botlib.hello()
+}
+
+priv fn ready(c: Client, epoch: u64, command: str) -> bool {
+    c.live && c.host.role == "operator" && c.epoch == epoch && c.inflight.is_empty()
+        && !command.is_empty() && c.unknown != command
+}
+
+priv fn submit(mut c: Client, command: str, move data: std.bytes.Bytes) -> std.bytes.Bytes {
+    if data.is_empty() {
+        c.error = "too_large"
+    } else {
+        c.call += 1
+        c.action_call = c.call
+        c.inflight = command.clone()
+        c.result = ""
+        c.error = ""
+        c.epoch += 1
+    }
+    data
+}
+
+/// Queue a message. Empty output means no command was issued.
+pub fn Client.send(mut c: Client, epoch: u64, command: str, turn: str, item: str, message: str) -> std.bytes.Bytes {
+    if !ready(c, epoch, command) || turn.is_empty() || item.is_empty() || message.is_empty() {
+        return std.bytes.Bytes.new()
+    }
+    let data = botlib.send_message(c.call + 1, c.thread, command, turn, item, message)
+    submit(mut c, command, move data)
+}
+
+/// Answer only a currently pending choice from this view.
+pub fn Client.answer(mut c: Client, epoch: u64, command: str, id: str, option: str) -> std.bytes.Bytes {
+    if !ready(c, epoch, command) || id.is_empty() || option.is_empty() || c.answered == id {
+        return std.bytes.Bytes.new()
+    }
+    let matches: u64 = 0
+    let agent = false
+    for p in c.pending {
+        if p.id == id {
+            for choice in p.options {
+                if choice.id == option {
+                    matches += 1
+                    agent = p.agent
+                }
+            }
+        }
+    }
+    if matches != 1 { return std.bytes.Bytes.new() }
+    let data = botlib.answer(c.call + 1, c.thread, command, id, option, agent)
+    if !data.is_empty() { c.answered = id.clone() }
+    submit(mut c, command, move data)
+}
+
+/// Ask botd to cancel a queued turn or interrupt a running turn.
+pub fn Client.cancel(mut c: Client, epoch: u64, command: str, turn: str) -> std.bytes.Bytes {
+    if !ready(c, epoch, command) || turn.is_empty() { return std.bytes.Bytes.new() }
+    let phase = ""
+    for t in c.turns {
+        if t.id == turn && !t.interrupted { phase = t.phase.clone() }
+    }
+    if phase != "queued" && phase != "running" && phase != "starting" { return std.bytes.Bytes.new() }
+    let data = botlib.cancel(c.call + 1, c.thread, command, turn, phase == "queued")
+    submit(mut c, command, move data)
+}

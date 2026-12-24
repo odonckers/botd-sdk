@@ -1,0 +1,79 @@
+namespace botlib
+
+/// Maximum JSON bytes in a Wire v1 frame, excluding the header.
+pub const LIMIT: u64 = 16777216
+
+/// One decoded envelope. The original JSON tree preserves extensions.
+pub struct Frame {
+    pub kind: str,
+    pub value: std.json.Value,
+}
+
+/// One reader per connection. A failed reader cannot resume at an arbitrary byte.
+pub struct Reader {
+    pub failed: bool = false,
+    priv buffer: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv size: u64 = 0,
+}
+
+/// True at a clean frame boundary, including an empty connection.
+pub fn Reader.complete(r: Reader) -> bool {
+    !r.failed && r.size == 0 && r.buffer.is_empty()
+}
+
+/// Consume any fragment, including several frames. Discard the link on failure.
+pub fn Reader.read(mut r: Reader, chunk: [u8]) -> Vec<Frame> {
+    let frames: Vec<Frame> = []
+    let at: u64 = 0
+    while at < chunk.len() && !r.failed {
+        let need: u64 = if r.size == 0 { 4 } else { r.size }
+        let end = std.num.min(chunk.len(), at + need - r.buffer.len())
+        r.buffer.push_bytes(chunk[at..end])
+        at = end
+        if r.buffer.len() == need {
+            if r.size == 0 {
+                r.size = std.bytes.load_u32_be(r.buffer.view_of(), 0).to_u64()
+                r.failed = r.size == 0 || r.size > LIMIT
+            } else {
+                let value = std.json.decode_value_bytes(r.buffer.view_of(), 64) ?? .Null
+                let kind = text(value, "type")
+                if kind.is_empty() {
+                    r.failed = true
+                } else {
+                    frames.push(Frame { kind: kind, value: value })
+                }
+                r.size = 0
+            }
+            r.buffer.clear()
+        }
+    }
+    frames
+}
+
+/// Get a JSON property, treating an omitted optional field as null.
+pub fn field(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) ?? .Null
+}
+
+/// Read a string property, or an empty string if missing.
+pub fn text(v: std.json.Value, key: str) -> str {
+    field(v, key).as_str() ?? ""
+}
+
+/// Encode a UTF-8 JSON payload. Empty output signals an invalid length.
+pub fn frame(json: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if json.len() > 0 && json.len() <= LIMIT {
+        out.push_u32_be(json.len().to_u32())
+        out.push_str(json)
+    }
+    out
+}
+
+/// Start an uncredentialed Wire v1 session over a trusted bridge.
+pub fn hello() -> std.bytes.Bytes {
+    frame(r#"{"type":"hello","protocol":1,"client":"botlib-blood 0.1.0"}"#)
+}
+
+/// Create the incremental decoder for one link.
+pub fn Reader.new() -> Reader { Reader {} }

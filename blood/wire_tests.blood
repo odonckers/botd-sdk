@@ -1,0 +1,42 @@
+namespace botlib
+
+test "split header, split payload and two frames in one read" {
+    let reader = Reader {}
+    let a = hello()
+    let b = hello()
+    a.push_bytes(b.view_of())
+    let bytes = a.view_of()
+    assert reader.read(bytes[0..2]).len() == 0
+    assert reader.read(bytes[2..7]).len() == 0
+    let frames = reader.read(bytes[7..bytes.len()])
+    assert frames.len() == 2
+    assert frames[0].kind == "hello"
+    assert reader.complete()
+}
+
+test "oversize, truncated and malformed input fail closed" {
+    let reader = Reader {}
+    let data: Vec<u8> = [1, 0, 0, 1]
+    assert reader.read(data).is_empty()
+    assert reader.failed
+    let partial = Reader {}
+    let short: Vec<u8> = [0, 0, 0, 2, 123]
+    assert partial.read(short).is_empty()
+    assert !partial.complete()
+    let broken = Reader {}
+    let bad: Vec<u8> = [0, 0, 0, 1, 255]
+    assert broken.read(bad).is_empty()
+    assert broken.failed
+}
+
+test "quote untrusted text and keep request and decision authority distinct" {
+    let reader = Reader {}
+    let msg = send_message(2, "t", "c", "u", "i", "é\n\"}")
+    let frames = reader.read(msg.view_of())
+    let body = field(frames[0].value, "body")
+    assert text(body, "command_id") == "c"
+    assert text(field(field(body, "command"), "message"), "text") == "é\n\"}"
+    let reply = answer(3, "t", "c", "r", "yes", false)
+    let replies = reader.read(reply.view_of())
+    assert text(field(field(replies[0].value, "body"), "command"), "type") == "answer_request"
+}

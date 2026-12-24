@@ -1,0 +1,161 @@
+namespace botlib.client
+
+priv fn num(v: std.json.Value, key: str) -> u64 {
+    botlib.field(v, key).as_u64() ?? 0
+}
+
+priv fn choice_request(id: str, turn: str, details: std.json.Value, agent: bool) -> Pending {
+    let summary = if agent { botlib.text(details, "question") } else { botlib.text(details, "summary") }
+    let p = Pending {
+        id: id.clone(), turn: turn.clone(), agent: agent,
+        summary: summary, details: details.encode(),
+    }
+    let options = botlib.field(details, "options")
+    if options.is_array() && (agent || botlib.text(details, "kind") == "approval") {
+        for i in 0..options.len() {
+            let row = options.at(i) ?? .Null
+            let key = if agent { row.as_str() ?? "" } else { botlib.text(row, "id") }
+            let label = if agent { key.clone() } else { botlib.text(row, "label") }
+            if !key.is_empty() { p.options.push(Choice { id: key, label: label }) }
+        }
+    }
+    p
+}
+
+priv fn harness(id: str, turn: str, content: std.json.Value, status: str) -> Item {
+    let kind = botlib.text(content, "kind")
+    let key = if kind == "command" { "command" } else if kind == "tool" { "name" } else { "text" }
+    Item {
+        id: id.clone(), turn: turn.clone(), kind: kind,
+        text: botlib.text(content, key), status: status.clone(),
+    }
+}
+
+priv fn snapshot_items(mut c: Client, thread: std.json.Value) {
+    let items = botlib.field(thread, "items")
+    for i in 0..items.len() {
+        let row = items.at(i) ?? .Null
+        let content = botlib.field(row, "content")
+        let user = botlib.field(content, "user_message")
+        let id = botlib.text(row, "id")
+        let turn = botlib.text(row, "turn")
+        let status = botlib.text(botlib.field(row, "outcome"), "status")
+        if user.is_object() {
+            c.items.push(Item { id: id, turn: turn, kind: "user_message", text: botlib.text(user, "text"), status: status })
+        } else {
+            c.items.push(harness(id, turn, botlib.field(content, "harness"), status))
+        }
+    }
+}
+
+priv fn restore(mut c: Client, stream: std.json.Value) -> bool {
+    if botlib.text(stream, "id") != c.thread || botlib.field(stream, "version").as_u64() is .None { return false }
+    let thread = botlib.field(stream, "thread")
+    if botlib.text(thread, "id") != c.thread { return false }
+    let turns = botlib.field(thread, "turns")
+    let requests = botlib.field(thread, "requests")
+    let decisions = botlib.field(thread, "decisions")
+    if !turns.is_array() || !requests.is_array() || !botlib.field(thread, "items").is_array() { return false }
+    c.version = num(stream, "version")
+    c.title = botlib.text(thread, "title")
+    let role = botlib.field(thread, "role")
+    c.contact = Contact { bot: botlib.text(role, "bot"), task: botlib.text(role, "task") }
+    c.turns.clear()
+    c.items.clear()
+    c.pending.clear()
+    c.streaming.clear()
+    for i in 0..turns.len() {
+        let row = turns.at(i) ?? .Null
+        c.turns.push(Turn {
+            id: botlib.text(row, "id"), phase: botlib.text(botlib.field(row, "state"), "phase"),
+            interrupted: botlib.field(row, "interrupt_requested").as_bool() ?? false,
+        })
+    }
+    snapshot_items(mut c, thread)
+    for i in 0..requests.len() {
+        let row = requests.at(i) ?? .Null
+        if botlib.field(row, "resolution").is_null() {
+            c.pending.push(choice_request(botlib.text(row, "id"), botlib.text(row, "turn"), botlib.field(row, "details"), false))
+        }
+    }
+    for i in 0..decisions.len() {
+        let row = decisions.at(i) ?? .Null
+        if botlib.text(row, "state") == "open" {
+            c.pending.push(choice_request(botlib.text(row, "id"), "", row, true))
+        }
+    }
+    true
+}
+
+priv fn delta(mut c: Client, d: std.json.Value) {
+    let id = botlib.text(d, "item")
+    let turn = botlib.text(d, "turn")
+    let channel = botlib.text(d, "channel")
+    if botlib.text(d, "thread") != c.thread || id.is_empty() || turn.is_empty() { return }
+    for item in c.items {
+        if item.id == id && !item.status.is_empty() { return }
+    }
+    let part = botlib.text(d, "text")
+    for i in 0..c.streaming.len() {
+        if c.streaming[i].id == id && c.streaming[i].kind == channel && c.streaming[i].turn == turn {
+            c.streaming[i].text.push(part)
+            return
+        }
+    }
+    c.streaming.push(Item { id: id, turn: turn, kind: channel, text: part, status: "" })
+}
+
+priv fn fold(mut c: Client, event: std.json.Value) -> bool {
+    let kind = botlib.text(event, "type")
+    let turn = botlib.text(event, "turn")
+    let item = botlib.text(event, "item")
+    let status = botlib.text(botlib.field(event, "outcome"), "status")
+    if kind.starts_with("decision_") || kind.starts_with("inbox_") || kind == "thread_created" { return false }
+    if kind == "thread_renamed" { c.title = botlib.text(event, "title") }
+    if kind == "turn_queued" {
+        if !botlib.field(event, "carries").is_null() { return false }
+        c.turns.push(Turn { id: turn.clone(), phase: "queued" })
+        c.items.push(Item {
+            id: item.clone(), turn: turn.clone(), kind: "user_message",
+            text: botlib.text(botlib.field(event, "message"), "text"), status: "completed",
+        })
+    }
+    if kind == "item_recorded" || kind == "item_closed" {
+        c.streaming.retain { s => s.id != item }
+        if kind == "item_recorded" {
+            c.items.push(harness(item, turn, botlib.field(event, "content"), status))
+        } else {
+            for i in 0..c.items.len() {
+                if c.items[i].id == item { c.items[i].status = status.clone() }
+            }
+        }
+    }
+    if kind == "request_opened" {
+        c.pending.push(choice_request(botlib.text(event, "request"), turn, botlib.field(event, "details"), false))
+    }
+    if kind == "request_resolved" {
+        let request = botlib.text(event, "request")
+        c.pending.retain { p => p.agent || p.id != request }
+    }
+    if kind == "turn_cancelled" || kind == "turn_settled" {
+        c.streaming.retain { s => s.turn != turn }
+        if kind == "turn_cancelled" {
+            for i in 0..c.items.len() {
+                if c.items[i].turn == turn && c.items[i].kind == "user_message" { c.items[i].status = "interrupted" }
+            }
+        }
+    }
+    if kind.starts_with("turn_") || kind == "interrupt_requested" {
+        for i in 0..c.turns.len() {
+            if c.turns[i].id == turn {
+                if kind == "interrupt_requested" { c.turns[i].interrupted = true }
+                if kind == "turn_starting" { c.turns[i].phase = "starting" }
+                if kind == "turn_running" { c.turns[i].phase = "running" }
+                if kind == "turn_finishing" { c.turns[i].phase = "finishing" }
+                if kind == "turn_settled" { c.turns[i].phase = "settled" }
+                if kind == "turn_cancelled" { c.turns[i].phase = "cancelled" }
+            }
+        }
+    }
+    true
+}

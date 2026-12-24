@@ -2,3 +2,6 @@
 /.build
 /.swiftpm
 /Package.resolved
+
+# Blood compiler store
+.blood/
