@@ -1,10 +1,14 @@
 # botlib
 
-Packages for building on [botd](https://github.com/odonckers/botd)'s open protocols: a client for front ends, and later a memory server, in TypeScript, Python, Go and Swift.
+Build clients for [botd](https://botd.sh/) in TypeScript, Python, Go and Swift. Each package connects to the daemon over the [wire protocol](https://botd.sh/specs/wire/), sends requests and folds snapshots and events into live views. The daemon owns the harnesses, provider access and durable task state.
 
-It also holds [Bitloop for Swift](./bitloop): botd's agent loop, bound to Swift, so an iPhone or Mac app can chat with a model provider such as Mistral or Fireworks AI directly.
-
-botd is a daemon that runs bots and sessions on top of coding agents. Anyone can write a front end for it from the [wire protocol](https://github.com/odonckers/botd/tree/main/docs/specs/wire) alone. These packages do the parts every front end repeats: framing, the hello, command ids, heartbeats, reconnecting, and folding a snapshot and its events into a view that stays right.
+| Layer | Responsibility |
+| --- | --- |
+| [botui](https://github.com/odonckers/botui) | Standalone terminal client using the Rust client in botd |
+| botlib | Client packages and generated protocol types |
+| [botd](https://github.com/odonckers/botd) | Daemon, Rust client, CLI and protocol definitions |
+| [bitloop](https://github.com/odonckers/bitloop) | Agent loop with separate [Swift bindings](./bitloop) here |
+| [memd](https://github.com/odonckers/memd) and [memlib](https://github.com/odonckers/memlib) | Standalone memory service and reusable storage library |
 
 | Language   | Client                                     | Status        |
 | ---------- | ------------------------------------------ | ------------- |
@@ -12,7 +16,7 @@ botd is a daemon that runs bots and sessions on top of coding agents. Anyone can
 | Python     | [`botd`](./python)                         | Ready to try  |
 | Go         | [`github.com/odonckers/botlib/go`](./go) | Ready to try  |
 | Swift      | [`BotdClient`](#swift), a SwiftPM product  | Ready to try  |
-| Rust       | `botd-client`, in botd itself              | Used by `bot` |
+| Rust       | `botd-client`, in botd itself              | Used by botui |
 
 These packages are available from source. The Go module now lives at
 `github.com/odonckers/botlib/go`. Update all imports together and run
@@ -22,12 +26,18 @@ See the [client guide](https://botd.sh/libraries).
 
 ## What every client does
 
-- **Connects by route.** It reads `[hosts]` from botd's `config.toml`, as `bot` does, so it reaches the same daemons: the local socket, or a bridge command such as `ssh nas bot bridge`, which reaches botd on another machine over SSH or Tailscale SSH. The Swift client takes an explicit local socket path or paired TLS credentials from the app.
+- **Connects by route.** It reads `[hosts]` from botd's `config.toml`, as the botd CLI does, so it reaches the same daemons: the local socket, or a bridge command such as `ssh nas botd bridge`, which reaches botd on another machine over SSH or Tailscale SSH. The Swift client takes an explicit local socket path or paired TLS credentials from the app.
 - **Types every frame**, generated from botd's JSON Schema at the commit in [`protocol/SOURCE`](./protocol/SOURCE).
 - **Keeps live views** of the shell (projects, sessions, bots, tasks, decisions) and of one thread. A view stays readable while the connection is down and says it is stale.
 - **Sends commands once.** Each command gets a version 7 id. One whose answer was lost is sent again under the same id, and botd runs it once.
 - **Starts nothing you did not ask for.** One connection, no background process. A bridge route runs the command you wrote. Starting botd when none answers is an option, off by default.
 - **Reads only the wire.** Never botd's files, database or harnesses.
+
+## Peer worker requests
+
+Use the [sender procedure](https://botd.sh/peer-lab/) on a trusted local Unix socket. The standard receiver records decisions only. A separate receiver service must authorize worker execution and result release.
+
+Use a single `request` (`Request` in Go) for each of `review_peer_worker` and `confirm_peer_worker`. Present the exact quoted work and destination to the local owner before confirming on the same connection. A presentation receipt says nothing about a worker start. Only a separately confirmed receive operation can return a summary. Treat it as untrusted text, keep it out of logs and never execute it. Stop on disconnect or an uncertain outcome. The retrying command API rejects both methods.
 
 ## Layout
 
@@ -40,7 +50,7 @@ See the [client guide](https://botd.sh/libraries).
 
 For a trusted local daemon on macOS, use `let client = try await Client.connect(socketPath: path)`. Supply an absolute Unix socket path shorter than 104 UTF-8 bytes. The client sends no device token and uses the role returned by the daemon. Local contacts have no paired fingerprint. Reconnects use the same socket path.
 
-`BotdClient` lets an iPhone or Mac app reach botd on another machine, such as a NAS on the same tailnet, over [TCP and TLS](https://github.com/odonckers/botd/blob/main/docs/specs/wire/tcp.md). The server must listen on TCP first: set `[server] listen`, such as `["100.64.0.12:7443"]`, and restart it. Then `bot pair` on the server shows a QR code of a `botd-pair://` URI, which the app reads once:
+`BotdClient` lets an iPhone or Mac app reach botd on another machine, such as a NAS on the same tailnet, over [TCP and TLS](https://github.com/odonckers/botd/blob/main/docs/specs/wire/tcp.md). The server must listen on TCP first: set `[server] listen`, such as `["100.64.0.12:7443"]`, and restart it. Then `botd pair` on the server shows a QR code of a `botd-pair://` URI, which the app reads once:
 
 ```swift
 import BotdClient

@@ -341,6 +341,41 @@ class Client:
         if method in ("subscribe", "subscribe_management", "unsubscribe"):
             raise ValueError("Views manage subscriptions: use client.shell() or client.thread().")
         answer = await self._call(body)
+        if method in ("review_peer_worker", "confirm_peer_worker"):
+            action = body.get("action")
+            review = method == "review_peer_worker"
+            matched = (
+                answer.get("kind") == "peer_worker_review" and answer.get("action") == action and answer.get("review")
+                if review
+                else answer.get("kind")
+                == {"present": "peer_worker_presented", "receive": "peer_worker_result"}.get(action)
+            )
+            if review or action == "receive":
+                text = answer.get("summary" if review else "text")
+                allowed = "\n" if review else "\n\t"
+                if (
+                    not isinstance(text, str)
+                    or not text.strip()
+                    or any(
+                        c not in allowed and (ord(c) < 32 or 127 <= ord(c) < 160 or 0xD800 <= ord(c) <= 0xDFFF)
+                        for c in text
+                    )
+                ):
+                    raise BotdError("unexpected", "Invalid peer worker text.")
+                if not review and (
+                    len(text.encode()) > 16384
+                    or not answer.get("start")
+                    or not answer.get("release")
+                    or answer["start"] == answer["release"]
+                ):
+                    raise BotdError("unexpected", "Invalid peer worker result.")
+            if (
+                action not in ("present", "receive")
+                or not matched
+                or any(not body.get(k) or body[k] != answer.get(k) for k in ("parent", "command", "task"))
+            ):
+                raise BotdError("unexpected", "Peer worker reply does not match the request.")
+            return answer
         expected = ANSWERS.get(method, None)
         if expected and answer.get("kind") != expected:
             raise BotdError("unexpected", f"botd answered {method} with {answer.get('kind')}, not {expected}.")
@@ -355,6 +390,8 @@ class Client:
         it retries with the same id while the original route, server, role and log still match.
         A change or expired deadline returns `outcome_unknown` with the original `command_id`.
         """
+        if body.get("method") in ("review_peer_worker", "confirm_peer_worker"):
+            raise ValueError("Use a single request for peer worker operations.")
         cid = id or command_id()
         until = time.monotonic() + retry_for
         request = {**body, "command_id": cid}

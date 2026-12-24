@@ -48,6 +48,45 @@ async def wait_connected(client) -> None:
         await asyncio.sleep(0.01)
 
 
+async def test_worker_replies_match_action_and_assignment(fake):
+    ids = {"parent": "p", "task": "t", "command": "c"}
+    text = "summary"
+
+    def on_frame(conn, frame):
+        if frame["type"] == "request":
+            if frame["body"]["method"] == "review_peer_worker":
+                result = {**ids, "kind": "peer_worker_review", "action": "present", "review": "show", "summary": "work"}
+            elif frame["body"].get("review") == "show":
+                result = {**ids, "kind": "peer_worker_presented"}
+            else:
+                result = {**ids, "kind": "peer_worker_result", "start": "s", "release": "r", "text": text}
+            conn.send({"type": "response", "id": frame["id"], "body": result})
+
+    fake.on_frame = on_frame
+    client = await botd.connect(routes=socket(fake))
+    call = {**ids, "method": "confirm_peer_worker", "action": "receive", "review": "v"}
+    try:
+        preview = {**ids, "method": "review_peer_worker", "action": "present"}
+        review = await client.request(preview)
+        shown = await client.request({**call, "action": "present", "review": review["review"]})
+        assert shown["kind"] == "peer_worker_presented"
+        with pytest.raises(BotdError):
+            await client.request({**preview, "action": "receive"})
+        assert (await client.request(call))["kind"] == "peer_worker_result"
+        for change in ({"action": "present"}, {"task": "different"}):
+            with pytest.raises(BotdError) as exc:
+                await client.request({**call, **change})
+            assert exc.value.code == "unexpected"
+        for text in ("\x1b[2J", "é" * 8193, "  "):
+            with pytest.raises(BotdError) as exc:
+                await client.request(call)
+            assert exc.value.code == "unexpected"
+        with pytest.raises(ValueError):
+            await client.command(call)
+    finally:
+        client.close()
+
+
 async def test_a_command_whose_answer_was_lost_is_sent_again_under_the_same_id(fake):
     ids = []
 

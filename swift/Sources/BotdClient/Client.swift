@@ -376,6 +376,11 @@ public actor Client {
         if case .disconnected(let error) = status, error.needsPairing { throw error }
         let id = id ?? commandID()
         let body = make(id)
+        switch body {
+        case .reviewPeerWorker, .confirmPeerWorker:
+            throw BotdError(.unexpected, "Use a single request for peer worker operations.")
+        default: break
+        }
         let until = Date().addingTimeInterval(retryFor)
         let unknown = BotdError(
             .outcomeUnknown, "Check command \(id) on the original server before retrying.", commandID: id)
@@ -446,6 +451,33 @@ public actor Client {
             }
         }
         if projected { return answer }
+        func workerText(_ text: String, result: Bool) -> Bool {
+            if result && text.utf8.count > 16_384 { return false }
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && text.unicodeScalars.allSatisfy {
+                    $0.properties.generalCategory != .control || $0 == "\n" || (result && $0 == "\t")
+                }
+        }
+        switch (body, answer) {
+        case (.reviewPeerWorker(let request), .peerWorkerReview(let reply))
+            where [.present, .receive].contains(request.action) && request.action == reply.action
+                && !reply.review.rawValue.isEmpty && workerText(reply.summary, result: false)
+                && request.command == reply.command && request.parent == reply.parent && request.task == reply.task:
+            return answer
+        case (.confirmPeerWorker(let request), .peerWorkerPresented(let reply))
+            where request.action == .present && request.command == reply.command
+                && request.parent == reply.parent && request.task == reply.task:
+            return answer
+        case (.confirmPeerWorker(let request), .peerWorkerResult(let reply))
+            where request.action == .receive && request.command == reply.command
+                && !reply.start.rawValue.isEmpty && !reply.release.rawValue.isEmpty && reply.start != reply.release
+                && workerText(reply.text, result: true)
+                && request.parent == reply.parent && request.task == reply.task:
+            return answer
+        case (.reviewPeerWorker, _), (.confirmPeerWorker, _):
+            throw BotdError(.unexpected, "Peer worker reply does not match the request.")
+        default: break
+        }
         let expected = Client.answers[body.method]
         if let expected, answer.kind != expected {
             throw BotdError(.unexpected, "botd answered \(body.method) with \(answer.kind), not \(expected).")

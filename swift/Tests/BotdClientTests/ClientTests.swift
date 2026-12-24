@@ -51,6 +51,58 @@ final class ClientTests: XCTestCase {
         await client.close()
     }
 
+    func testWorkerRepliesMatchActionAndAssignment() async throws {
+        let server = FakeServer()
+        let client = try await server.client()
+        server.onFrame = { conn, frame in
+            guard frame["type"]?.string == "request" else { return }
+            if frame["body"]?["method"]?.string == "review_peer_worker" {
+                conn.send(#"{"type":"response","id":\#(frame["id"]!.number!),"body":{"kind":"peer_worker_review","command":"c","parent":"p","task":"t","action":"present","review":"show","summary":"work"}}"#)
+                return
+            }
+            if frame["body"]?["review"]?.string == "show" {
+                conn.send(#"{"type":"response","id":\#(frame["id"]!.number!),"body":{"kind":"peer_worker_presented","command":"c","parent":"p","task":"t"}}"#)
+                return
+            }
+            let text = frame["body"]?["review"]?.string == "bad" ? #"\u001B[2J"# : "summary"
+            conn.send(#"{"type":"response","id":\#(frame["id"]!.number!),"body":{"kind":"peer_worker_result","command":"c","parent":"p","task":"t","start":"s","release":"r","text":"\#(text)"}}"#)
+        }
+        func call(_ action: Wire.PeerWorkerAction, _ task: Wire.TaskId) -> Wire.RequestBody {
+            .confirmPeerWorker(.init(action: action, command: "c", parent: "p", review: "v", task: task))
+        }
+        let preview = try await client.request(.reviewPeerWorker(
+            .init(action: .present, command: "c", parent: "p", task: "t")))
+        guard case .peerWorkerReview(let review) = preview else {
+            await client.close()
+            return XCTFail("Missing preview")
+        }
+        let shown = try await client.request(.confirmPeerWorker(
+            .init(action: .present, command: "c", parent: "p", review: review.review, task: "t")))
+        XCTAssertEqual(shown.kind, "peer_worker_presented")
+        let request = call(.receive, "t")
+        let reply = try await client.request(request)
+        XCTAssertEqual(reply.kind, "peer_worker_result")
+        let unsafe = Wire.RequestBody.confirmPeerWorker(
+            .init(action: .receive, command: "c", parent: "p", review: "bad", task: "t"))
+        let wrongReview = Wire.RequestBody.reviewPeerWorker(
+            .init(action: .receive, command: "c", parent: "p", task: "t"))
+        for wrong in [call(.present, "t"), call(.receive, "different"), unsafe, wrongReview] {
+            do {
+                _ = try await client.request(wrong)
+                XCTFail("Accepted a mismatched reply")
+            } catch let error as BotdError {
+                XCTAssertEqual(error.code, .unexpected)
+            }
+        }
+        do {
+            _ = try await client.command { _ in request }
+            XCTFail("Accepted an operation that cannot be retried")
+        } catch let error as BotdError {
+            XCTAssertEqual(error.code, .unexpected)
+        }
+        await client.close()
+    }
+
     func testACommandWhoseAnswerWasLostIsSentAgainUnderTheSameIDAndAnsweredOnce() async throws {
         let server = FakeServer()
         let client = try await server.client()

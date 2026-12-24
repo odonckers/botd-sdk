@@ -12,8 +12,10 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/odonckers/botlib/go/protocol"
 )
@@ -317,10 +319,41 @@ func (c *Client) request(ctx context.Context, body protocol.RequestBody, scope *
 	if err != nil {
 		return answer, err
 	}
+	if body.Method == "review_peer_worker" || body.Method == "confirm_peer_worker" {
+		var command protocol.CommandId
+		var task protocol.TaskId
+		matches := answer.Kind == "peer_worker_review" && answer.Action == body.Action &&
+			answer.Review != "" && workerText(answer.Summary, false)
+		if body.Method == "confirm_peer_worker" {
+			matches = (body.Action == "present" && answer.Kind == "peer_worker_presented") ||
+				(body.Action == "receive" && answer.Kind == "peer_worker_result" &&
+					answer.Start != "" && answer.Release != "" && answer.Start != answer.Release &&
+					workerText(answer.Text, true))
+		}
+		if !matches || (body.Action != "present" && body.Action != "receive") ||
+			json.Unmarshal(body.Command, &command) != nil || command == "" || command != answer.Command ||
+			body.Parent == "" || body.Parent != answer.Parent ||
+			json.Unmarshal(answer.Task, &task) != nil || body.Task == "" || body.Task != task {
+			return protocol.ResponseBody{}, errorf("unexpected", "Peer worker reply does not match the request.")
+		}
+		return answer, nil
+	}
 	if expected, known := answers[body.Method]; known && answer.Kind != expected {
 		return answer, errorf("unexpected", "botd answered %s with %s, not %s.", body.Method, answer.Kind, expected)
 	}
 	return answer, nil
+}
+
+func workerText(text string, result bool) bool {
+	if (result && len(text) > 16384) || strings.TrimSpace(text) == "" {
+		return false
+	}
+	for _, r := range text {
+		if unicode.IsControl(r) && r != '\n' && !(result && r == '\t') {
+			return false
+		}
+	}
+	return true
 }
 
 // CommandOptions changes how Command sends a command.
@@ -338,6 +371,9 @@ type CommandOptions struct {
 // change stops retries with outcome_unknown and the original CommandID,
 // as does a refused reconnect or reaching RetryFor.
 func (c *Client) Command(ctx context.Context, body protocol.RequestBody, options CommandOptions) (protocol.ResponseBody, error) {
+	if body.Method == "review_peer_worker" || body.Method == "confirm_peer_worker" {
+		return protocol.ResponseBody{}, errorf("unexpected", "Use a single request for peer worker operations.")
+	}
 	id := options.ID
 	if id == "" {
 		id = NewCommandID()

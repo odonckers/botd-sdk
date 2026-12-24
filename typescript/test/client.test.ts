@@ -43,6 +43,45 @@ function serveShell(f: FakeServer, shell: () => ShellSnapshot, sequence: () => n
   };
 }
 
+test("peer worker replies must match the requested action and assignment", async () => {
+  const f = await fake();
+  const ids = { parent: "p", task: "t", command: "c" };
+  let text = "summary";
+  f.onFrame = (conn, frame) => {
+    if (frame.type !== "request") return;
+    if (frame.body.method === "review_peer_worker")
+      return conn.send({
+        type: "response",
+        id: frame.id,
+        body: { ...ids, kind: "peer_worker_review", action: "present", review: "show", summary: "work" },
+      });
+    if (frame.body.method === "confirm_peer_worker" && frame.body.review === "show")
+      return conn.send({ type: "response", id: frame.id, body: { ...ids, kind: "peer_worker_presented" } });
+    conn.send({
+      type: "response",
+      id: frame.id,
+      body: { ...ids, kind: "peer_worker_result", start: "s", release: "r", text },
+    });
+  };
+  const client = await connect({ routes: [{ kind: "socket", path: f.path }] });
+  const call = { method: "confirm_peer_worker", ...ids, action: "receive", review: "v" } as const;
+  try {
+    const preview = { method: "review_peer_worker", ...ids, action: "present" } as const;
+    const { review } = await client.request(preview);
+    assert.equal((await client.request({ ...call, action: "present", review })).kind, "peer_worker_presented");
+    await assert.rejects(client.request({ ...preview, action: "receive" }), { code: "unexpected" });
+    assert.equal((await client.request(call)).kind, "peer_worker_result");
+    await assert.rejects(client.request({ ...call, action: "present" }), { code: "unexpected" });
+    await assert.rejects(client.request({ ...call, task: "different" }), { code: "unexpected" });
+    for (text of ["\u001b[2J", "é".repeat(8193), "  "]) {
+      await assert.rejects(client.request(call), { code: "unexpected" });
+    }
+    await assert.rejects(client.command(call as never), { code: "unexpected" });
+  } finally {
+    client.close();
+  }
+});
+
 test("a command whose answer was lost is sent again under the same id, and answered once", async () => {
   const f = await fake();
   const ids: string[] = [];

@@ -78,6 +78,70 @@ func wantCode(t *testing.T, err error, code string) *Error {
 	return e
 }
 
+func TestWorkerText(t *testing.T) {
+	for _, bad := range []string{"\x1b[2J", strings.Repeat("é", 8193), "  "} {
+		if workerText(bad, true) {
+			t.Fatal("accepted invalid worker text")
+		}
+	}
+	if !workerText("a\tb\nc", true) || workerText("a\tb\nc", false) {
+		t.Fatal("wrong control rules")
+	}
+}
+
+func TestWorkerRepliesMatchActionAndAssignment(t *testing.T) {
+	f := startFake(t)
+	f.onFrame = func(c *fakeConn, frame protocol.ClientFrame) {
+		if frame.Type != "request" {
+			return
+		}
+		if frame.Body.Method == "review_peer_worker" {
+			c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{
+				"kind": "peer_worker_review", "parent": "p", "command": "c", "task": "t", "review": "show", "action": "present", "summary": "work",
+			}})
+			return
+		}
+		if frame.Body.Review == "show" {
+			c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{
+				"kind": "peer_worker_presented", "parent": "p", "command": "c", "task": "t",
+			}})
+			return
+		}
+		c.send(map[string]any{"type": "response", "id": frame.ID, "body": map[string]any{
+			"kind": "peer_worker_result", "parent": "p", "task": "t", "command": "c",
+			"start": "s", "release": "r", "text": "summary",
+		}})
+	}
+	client := connectTo(t, f.routes()...)
+	call := protocol.RequestBody{Method: "confirm_peer_worker", Parent: "p", Task: "t", Review: "v", Command: []byte(`"c"`), Action: "receive"}
+	preview := call
+	preview.Method, preview.Review, preview.Action = "review_peer_worker", "", "present"
+	review, err := client.Request(testContext(t), preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.Action = "receive"
+	_, err = client.Request(testContext(t), preview)
+	wantCode(t, err, "unexpected")
+	show := call
+	show.Action, show.Review = "present", review.Review
+	if shown, err := client.Request(testContext(t), show); err != nil || shown.Kind != "peer_worker_presented" {
+		t.Fatalf("missing presentation receipt (%v)", err)
+	}
+	reply, err := client.Request(testContext(t), call)
+	if err != nil || reply.Kind != "peer_worker_result" {
+		t.Fatalf("expected a result, got %s (%v)", reply.Kind, err)
+	}
+	_, err = client.Command(testContext(t), call, CommandOptions{})
+	wantCode(t, err, "unexpected")
+	call.Action = "present"
+	_, err = client.Request(testContext(t), call)
+	wantCode(t, err, "unexpected")
+	call.Action, call.Task = "receive", "different"
+	_, err = client.Request(testContext(t), call)
+	wantCode(t, err, "unexpected")
+}
+
 func TestALostAnswerIsSentAgainUnderTheSameIDAndAnsweredOnce(t *testing.T) {
 	f := startFake(t)
 	var mu sync.Mutex
