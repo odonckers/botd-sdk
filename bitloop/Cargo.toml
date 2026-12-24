@@ -24,8 +24,8 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 async-trait = "0.1.89"
-# The loop itself, at the botd commit these bindings follow.
-bitloop = { git = "https://github.com/odonckers/botd", rev = "75eb1adce96f786df8a1e51709f75e86e2654ab4" }
+# Match the published loop used by botd and keep the existing Rust import name.
+bitloop = { package = "botd-loop", version = "=0.3.0" }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 serde_json = "1.0.157"
 thiserror = "2.0.18"
