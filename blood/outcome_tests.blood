@@ -1,0 +1,135 @@
+namespace botlib.client
+
+priv fn record(mut c: Client, event: str) -> std.bytes.Bytes {
+    let seq = c.sequence + 1
+    let version = c.version + 1
+    receive(mut c, "{\"type\":\"event\",\"subscription\":1,\"previous\":${c.sequence},\"sequence\":$seq,\"body\":{\"kind\":\"thread\",\"version\":$version,\"event\":$event}}")
+}
+
+test "an interrupt request and an interrupted item do not decide the turn outcome" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let _ = record(mut c, r#"{"type":"interrupt_requested","turn":"u"}"#)
+    let _ = record(mut c, r#"{"type":"item_recorded","item":"i","turn":"u","content":{"kind":"tool","name":"read"},"outcome":{"status":"interrupted"}}"#)
+    assert c.turns[0].interrupted && c.items[0].status == "interrupted"
+    let _ = record(mut c, r#"{"type":"turn_finishing","turn":"u","outcome":{"kind":"failed","message":"private"}}"#)
+    let _ = record(mut c, r#"{"type":"turn_settled","turn":"u","checkpoint":{"kind":"not_captured"}}"#)
+    assert c.live && c.turns[0].phase == "settled"
+    assert c.turns[0].outcome == "failed" && !std.json.encode(c.turns).contains("private")
+}
+
+test "a durable choice and turn outcome survive settlement and resync" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    assert c.resolved.is_empty() && c.turns[0].outcome.is_empty()
+    let decision = r#"{"type":"request_resolved","turn":"u","request":"r","resolution":{"kind":"answered","answer":{"kind":"choose","option":"allow_once"}}}"#
+    assert record(mut c, decision).is_empty()
+    assert c.live && c.pending.is_empty() && c.resolved.len() == 1
+    let r = c.resolved[0].clone()
+    assert r.id == "r" && r.turn == "u" && r.resolution == "answered"
+    assert r.answer == "choose" && r.option == "allow_once" && r.label == "Allow once"
+    let _ = record(mut c, r#"{"type":"turn_finishing","turn":"u","outcome":{"kind":"completed"}}"#)
+    assert c.turns[0].outcome == "completed"
+    let _ = record(mut c, r#"{"type":"turn_settled","turn":"u","checkpoint":{"kind":"not_captured"}}"#)
+    let turns = std.json.encode(c.turns)
+    let resolved = std.json.encode(c.resolved)
+    let reset = receive(mut c, r#"{"type":"resync","subscription":1,"reason":"lagged"}"#)
+    assert !reset.is_empty() && !c.live && c.resolved.is_empty() && c.turns[0].outcome.is_empty()
+    let stale = record(mut c, decision)
+    assert stale.is_empty() && c.resolved.is_empty()
+    let raw = r#"{"type":"snapshot","subscription":2,"sequence":10,"body":{"kind":"thread","stream":{"id":"t","version":7,"thread":{"id":"t","turns":[{"id":"u","state":{"phase":"settled","outcome":{"kind":"completed"}}}],"items":[],"requests":[{"id":"r","turn":"u","details":{"kind":"approval","summary":"run","options":[{"id":"allow_once","label":"Allow once"}]},"resolution":{"kind":"answered","answer":{"kind":"choose","option":"allow_once"}}}]}}}}"#
+    assert receive(mut c, raw).is_empty() && c.live && c.pending.is_empty()
+    assert std.json.encode(c.resolved) == resolved && std.json.encode(c.turns) == turns
+    let epoch = c.epoch
+    assert c.answer(epoch, "again", "r", "allow_once").is_empty()
+    c.lost()
+    assert c.resolved.is_empty() && c.turns.is_empty()
+}
+
+test "resolutions preserve request order and never expose question responses" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let _ = record(mut c, r#"{"type":"request_opened","turn":"u","request":"q","details":{"kind":"question","questions":[]}}"#)
+    let _ = record(mut c, r#"{"type":"request_resolved","turn":"u","request":"q","resolution":{"kind":"answered","answer":{"kind":"answers","answers":{"x":{"text":"private"}}}}}"#)
+    let _ = record(mut c, r#"{"type":"request_resolved","turn":"u","request":"r","resolution":{"kind":"expired"}}"#)
+    assert c.live && c.resolved.len() == 2 && c.pending.is_empty()
+    assert c.resolved[0].id == "r" && c.resolved[0].resolution == "expired"
+    assert c.resolved[0].answer.is_empty() && c.resolved[0].label.is_empty()
+    assert c.resolved[1].id == "q" && c.resolved[1].answer == "answers"
+    assert c.resolved[1].option.is_empty() && !std.json.encode(c.resolved).contains("private")
+    assert !record(mut c, r#"{"type":"request_opened","turn":"u","request":"r","details":{"kind":"approval"}}"#).is_empty()
+    assert !c.live && c.resolved.is_empty()
+}
+
+test "submitted answers and stale or ambiguous options are not durable evidence" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let epoch = c.epoch
+    assert !c.answer(epoch, "cmd", "r", "allow_once").is_empty()
+    assert c.resolved.is_empty()
+    let _ = record(mut c, r#"{"type":"request_resolved","turn":"u","request":"r","resolution":{"kind":"withdrawn"}}"#)
+    assert c.resolved[0].resolution == "withdrawn" && c.resolved[0].option.is_empty()
+    c.lost()
+    assert c.unknown == "cmd" && c.resolved.is_empty()
+    connect(mut c)
+    let history = r#"{"type":"snapshot","subscription":1,"sequence":7,"body":{"kind":"thread","stream":{"id":"t","version":4,"thread":{"id":"t","turns":[{"id":"u","state":{"phase":"running"}}],"items":[],"requests":[{"id":"r","turn":"u","details":{"kind":"approval","options":[{"id":"x","label":"Yes"},{"id":"x","label":"No"}]},"resolution":{"kind":"answered","answer":{"kind":"choose","option":"x"}}}]}}}}"#
+    assert receive(mut c, history).is_empty() && c.live && !c.closed
+    assert c.resolved.len() == 1 && c.pending.is_empty() && c.unknown == "cmd"
+    assert c.resolved[0].option == "x" && c.resolved[0].label.is_empty()
+    let now = c.epoch
+    assert c.send(now, "another", "v", "i", "wait").is_empty()
+}
+
+test "a second offered label is selected by opaque ID and not by intent" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let _ = record(mut c, r#"{"type":"request_opened","turn":"u","request":"other","details":{"kind":"approval","options":[{"id":"first","label":"Proceed"},{"id":"second","label":"Keep unchanged"}]}}"#)
+    let _ = record(mut c, r#"{"type":"request_resolved","turn":"u","request":"other","resolution":{"kind":"answered","answer":{"kind":"choose","option":"second"}}}"#)
+    assert c.resolved.len() == 1 && c.pending.len() == 1
+    assert c.resolved[0].option == "second" && c.resolved[0].label == "Keep unchanged"
+    let _ = record(mut c, r#"{"type":"turn_finishing","turn":"u","outcome":{"kind":"interrupted"}}"#)
+    assert !c.turns[0].interrupted && c.turns[0].outcome == "interrupted"
+    let _ = receive(mut c, r#"{"type":"event","subscription":1,"sequence":13,"previous":12,"body":{"kind":"thread","version":9}}"#)
+    assert !c.live && c.resolved.is_empty() && c.turns[0].outcome.is_empty()
+}
+
+test "unknown outcomes have no display value and cancelled is a phase" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let _ = record(mut c, r#"{"type":"turn_finishing","turn":"u","outcome":{"kind":"future","message":"private"}}"#)
+    assert c.live && c.turns[0].outcome.is_empty()
+    let _ = record(mut c, r#"{"type":"turn_queued","turn":"next","item":"i","message":{"text":"test"}}"#)
+    let _ = record(mut c, r#"{"type":"turn_cancelled","turn":"next"}"#)
+    assert c.turns[1].phase == "cancelled" && c.turns[1].outcome.is_empty()
+}
+
+test "conflicting labels forbid local answers but preserve another client's recorded choice" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let _ = record(mut c, r#"{"type":"request_opened","turn":"u","request":"q","details":{"kind":"approval","options":[{"id":"x","label":"Yes"},{"id":"x","label":"No"}]}}"#)
+    let epoch = c.epoch
+    assert c.answer(epoch, "cmd", "q", "x").is_empty() && c.inflight.is_empty()
+    let reply = record(mut c, r#"{"type":"request_resolved","request":"q","turn":"u","resolution":{"kind":"answered","answer":{"kind":"choose","option":"x"}}}"#)
+    assert reply.is_empty() && c.live && c.resolved.len() == 1
+    let done = c.resolved[0].clone()
+    assert done.id == "q" && done.turn == "u" && done.resolution == "answered"
+    assert done.answer == "choose" && done.option == "x" && done.label.is_empty()
+    assert c.pending.len() == 1 && c.pending[0].id == "r"
+    let now = c.epoch
+    assert c.answer(now, "again", "q", "x").is_empty()
+    c.lost()
+    connect(mut c)
+    let history = r#"{"type":"snapshot","subscription":1,"sequence":9,"body":{"kind":"thread","stream":{"id":"t","version":6,"thread":{"id":"t","turns":[{"id":"u","state":{"phase":"running"}}],"items":[],"requests":[{"id":"r","turn":"u","details":{"kind":"approval","options":[{"id":"allow_once","label":"Allow once"}]}},{"id":"q","turn":"u","details":{"kind":"approval","options":[{"id":"x","label":"Yes"},{"id":"x","label":"No"}]},"resolution":{"kind":"answered","answer":{"kind":"choose","option":"x"}}}]}}}}"#
+    assert receive(mut c, history).is_empty() && c.live && c.resolved.len() == 1
+    assert std.json.encode(c.resolved[0]) == std.json.encode(done)
+    let fresh = c.epoch
+    assert c.answer(fresh, "repeat", "q", "x").is_empty()
+    assert !c.answer(fresh, "valid", "r", "allow_once").is_empty()
+}

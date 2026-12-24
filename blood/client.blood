@@ -27,7 +27,19 @@ pub struct Contact {
 @derive(std.Json) pub struct Turn {
     pub id: str,
     pub phase: str,
+    /// An interrupt was requested. Only outcome reports how the turn ended.
     pub interrupted: bool = false,
+    pub outcome: str = "",
+}
+
+/// A recorded harness resolution. Only a choice has an option ID and label.
+@derive(std.Json) pub struct Resolved {
+    pub id: str,
+    pub turn: str,
+    pub resolution: str,
+    pub answer: str = "",
+    pub option: str = "",
+    pub label: str = "",
 }
 
 /// A daemon-offered answer, preserving its opaque ID separately from the label.
@@ -64,6 +76,8 @@ pub struct Client {
     pub turns: Vec<Turn> = [],
     pub streaming: Vec<Item> = [],
     pub pending: Vec<Pending> = [],
+    pub resolved: Vec<Resolved> = [],
+    priv request_order: Map<str, u64> = Map.new(),
     pub inflight: str = "",
     pub unknown: str = "",
     pub result: str = "",

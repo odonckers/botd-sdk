@@ -8,6 +8,9 @@ priv fn subscribe(mut c: Client, mut out: std.bytes.Bytes, detach: bool) {
     }
     c.live = false
     c.pending.clear()
+    c.resolved.clear()
+    c.request_order.clear()
+    for t in mut c.turns { t.outcome = "" }
     c.streaming.clear()
     c.epoch += 1
     c.call += 1
