@@ -1,0 +1,43 @@
+name: Blood route
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  botroute:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: route
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify Blood 0.0.22
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=blood-0.0.22-linux-x86_64.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive" -o "$archive"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $archive" | sha256sum --check
+          mkdir blood-toolchain
+          tar -xzf "$archive" -C blood-toolchain
+          ./blood-toolchain/blood --version | grep -F 'blood 0.0.22 '
+          echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
+      - run: blood pkg fetch && git diff --exit-code -- package.lock
+      - run: blood check
+      - run: blood test --engine vm
+      - run: blood lint
+      - run: blood build botroute.main --dev -o ./botlib-route
+      - name: Refuse a missing host without writing protocol bytes
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/empty-config"
+          mkdir -p "$XDG_CONFIG_HOME"
+          code=0
+          ./botlib-route --host missing > "$RUNNER_TEMP/wire" || code=$?
+          test "$code" = 2
+          test ! -s "$RUNNER_TEMP/wire"
