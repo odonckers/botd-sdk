@@ -1,0 +1,13 @@
+namespace botlib.client
+
+test "a reopened session rejects a changed log before subscribing" {
+    let list = inventory("nas")
+    assert !managed(mut list, "operator").is_empty()
+    let row = "{\"id\":\"$THREAD\",\"project\":\"$BOT\",\"archived\":false}"
+    let _ = receive(mut list, "{\"type\":\"snapshot\",\"subscription\":1,\"sequence\":7,\"body\":{\"kind\":\"shell\",\"threads\":[$row]}}")
+    let c = list.reopen(list.epoch, THREAD) ?? open("")
+    assert !managed(mut c, "operator").is_empty()
+    assert !c.start().is_empty()
+    assert receive(mut c, "{\"type\":\"hello\",\"protocol\":1,\"server\":\"server\",\"role\":\"operator\",\"log_id\":\"$BOT\",\"heartbeat_ms\":5000}").is_empty()
+    assert c.closed && c.error == "identity_changed"
+}

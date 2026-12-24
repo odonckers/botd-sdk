@@ -1,0 +1,163 @@
+namespace botlib.client
+
+/// One configured bot. A standing thread may not exist yet.
+@derive(std.Json) pub struct Bot {
+    pub id: str,
+    pub name: str,
+    pub description: str,
+    pub standing_thread: str,
+}
+
+/// Shell summary. Empty bot and task identify a plain session.
+@derive(std.Json) pub struct Thread {
+    pub id: str,
+    pub title: str,
+    pub project: str,
+    pub bot: str,
+    pub task: str,
+    pub profile: str,
+    pub model: str,
+    pub status: str,
+    pub archived: bool,
+    pub open_decisions: u64,
+}
+
+/// User-selected session settings. Model options come from describe_server.
+pub struct Session {
+    pub project: str,
+    pub profile: str,
+    pub model: str,
+    pub title: str,
+    pub permission_mode: str = "approval_required",
+    pub options: Map<str, str> = Map.new(),
+}
+
+/// Subscribe to operator inventory on one trusted route.
+pub fn inventory(route: str) -> Client {
+    Client { thread: "", route: route.clone(), catalog: true }
+}
+
+priv fn current(c: Client, epoch: u64) -> bool {
+    c.catalog && c.live && c.epoch == epoch && c.host.role == "operator"
+        && c.inflight.is_empty() && c.unknown.is_empty()
+}
+
+/// Open a listed plain session on a separate connection to the same endpoint.
+pub fn Client.reopen(c: Client, epoch: u64, thread: str) -> Option<Client> {
+    if !current(c, epoch) { return .None }
+    for row in c.threads {
+        if row.id == thread && row.bot.is_empty() && row.task.is_empty() {
+            return .Some(Client { thread: thread.clone(), route: c.route.clone(), binding: c.host.clone() })
+        }
+    }
+    .None
+}
+
+/// Submit one create command. Wait for the outcome and the inventory update.
+pub fn Client.create_session(mut c: Client, epoch: u64, command: str, thread: str, spec: Session) -> std.bytes.Bytes {
+    let mode = spec.permission_mode
+    if !current(c, epoch) || !uuid(command) || !uuid(thread) || command == thread
+        || !uuid(spec.project) || spec.profile.is_empty() || spec.model.is_empty()
+        || (mode != "approval_required" && mode != "auto_accept_edits" && mode != "auto" && mode != "full_access") {
+        return std.bytes.Bytes.new()
+    }
+    for row in c.threads {
+        if row.id == thread { return std.bytes.Bytes.new() }
+    }
+    let data = botlib.create_session(c.call + 1, thread, command, spec)
+    submit(mut c, command, move data)
+}
+
+priv fn put_bot(mut c: Client, row: std.json.Value, initial: bool) -> bool {
+    let id = botlib.text(row, "id")
+    let name = botlib.text(row, "name")
+    let standing = botlib.text(row, "standing_thread")
+    if !uuid(id) || name.is_empty() || (!botlib.field(row, "standing_thread").is_null() && !uuid(standing)) { return false }
+    for b in c.bots {
+        if initial && b.id == id { return false }
+        if b.id != id && (b.name == name || (!standing.is_empty() && b.standing_thread == standing)) { return false }
+    }
+    if !initial { c.bots.retain { b => b.id != id } }
+    c.bots.push(Bot { id: id, name: name, description: botlib.text(row, "description"), standing_thread: standing })
+    true
+}
+
+priv fn put_thread(mut c: Client, row: std.json.Value, initial: bool) -> bool {
+    let id = botlib.text(row, "id")
+    let bot = botlib.text(row, "bot")
+    let task = botlib.text(row, "task")
+    let project = botlib.text(row, "project")
+    if !uuid(id) || !uuid(project) || (!botlib.field(row, "bot").is_null() && !uuid(bot))
+        || (!botlib.field(row, "task").is_null() && (!uuid(task) || bot.is_empty())) { return false }
+    for t in c.threads {
+        if t.id == id && (initial || t.bot != bot || t.task != task || t.project != project) { return false }
+    }
+    if !initial { c.threads.retain { t => t.id != id } }
+    let .Some(archived) = botlib.field(row, "archived").as_bool() else { return false }
+    c.threads.push(Thread {
+        id: id, title: botlib.text(row, "title"), project: project, bot: bot, task: task,
+        profile: botlib.text(row, "profile"), model: botlib.text(botlib.field(row, "model"), "model"),
+        status: botlib.text(row, "status"), archived: archived, open_decisions: num(row, "open_decisions"),
+    })
+    true
+}
+
+priv fn catalog_frame(mut c: Client, f: botlib.Frame) {
+    let body = botlib.field(f.value, "body")
+    let seq = num(f.value, "sequence")
+    if botlib.text(body, "kind") != "shell" {
+        failure(mut c, "management_lost")
+        return
+    }
+    if f.kind == "snapshot" && !c.live {
+        let bots = botlib.field(body, "bots")
+        let threads = botlib.field(body, "threads")
+        if (!bots.is_null() && !bots.is_array()) || !threads.is_array() {
+            failure(mut c, "malformed")
+            return
+        }
+        for i in 0..bots.len() {
+            if !put_bot(mut c, bots.at(i) ?? .Null, true) {
+                failure(mut c, "malformed")
+                return
+            }
+        }
+        for i in 0..threads.len() {
+            if !put_thread(mut c, threads.at(i) ?? .Null, true) {
+                failure(mut c, "malformed")
+                return
+            }
+        }
+        c.live = true
+    } else {
+        let changes = botlib.field(body, "changes")
+        if f.kind != "event" || !c.live || !changes.is_array() {
+            failure(mut c, "management_lost")
+            return
+        }
+        if seq > 0 && seq <= c.sequence { return }
+        if seq == 0 || num(f.value, "previous") != c.sequence {
+            failure(mut c, "management_gap")
+            return
+        }
+        for i in 0..changes.len() {
+            let change = changes.at(i) ?? .Null
+            let kind = botlib.text(change, "kind")
+            if kind.is_empty() || (kind == "bot_upserted" && !put_bot(mut c, botlib.field(change, "bot"), false))
+                || (kind == "thread_upserted" && !put_thread(mut c, botlib.field(change, "thread"), false)) {
+                failure(mut c, "malformed")
+                return
+            }
+            if kind == "bot_removed" {
+                let id = botlib.text(change, "bot")
+                if !uuid(id) {
+                    failure(mut c, "malformed")
+                    return
+                }
+                c.bots.retain { b => b.id != id }
+            }
+        }
+    }
+    c.sequence = seq
+    c.epoch += 1
+}
