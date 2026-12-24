@@ -14,11 +14,11 @@ async def manage(ref, args, project, chief):
     info = await ref.request({"method": "describe_server"})
     defaults = info["defaults"]
     thread = command_id()
-    fields = dict(
-        title="Hudson Highlands",
-        model=defaults["model"]["model"],
-        profile=defaults.get("profile") or info["profiles"][0]["profile"],
-    )
+    fields = {
+        "title": "Hudson Highlands",
+        "model": defaults["model"]["model"],
+        "profile": defaults.get("profile") or info["profiles"][0]["profile"],
+    }
     with process([*args, "local", "--inventory"]) as probe:
         step(probe, "open")
         before = poll(probe, lambda s: s["live"])
@@ -45,6 +45,8 @@ async def manage(ref, args, project, chief):
         )["wire"]
         refused = poll(probe, lambda s: bool(s["error"]))
         assert refused["live"] and refused["error"] == "already_exists", refused
+        original = await ref.thread(taken).until(lambda t: t.thread is not None, live=True)
+        assert original.thread["title"] == "Already here"
         assert step(
             probe,
             "create",
