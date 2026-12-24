@@ -8,7 +8,7 @@ import subprocess
 import sys
 from contextlib import contextmanager
 
-from botd import command_id, encode_frame
+from botd import FrameReader, command_id, encode_frame
 from tests.test_botd import Server, create_thread, local, new_project, settled
 
 
@@ -48,9 +48,26 @@ def pump(probe, bridge, until):
 async def run(server, executable):
     ref = await local(server)
     try:
-        project = await new_project(ref, server, "blood")
-        thread = await create_thread(ref, project, "Blood", permission_mode="approval_required")
         route = [os.environ["BOTD_BIN"], "bridge"]
+        with process([executable, "test-route", "chief"]) as resolver, process(route, server.env) as link:
+            write(link, step(resolver, "open"))
+            state = pump(resolver, link, lambda s: s["live"])
+            shell = await ref.shell().until(lambda s: bool(s.get("bots")), live=True)
+            chief, = [bot for bot in shell["bots"] if bot["name"] == "chief"]
+            assert state["bot"] == chief["id"] and state["thread"] == chief["standing_thread"]
+            assert state["log"] == ref.hello["log_id"]
+            project = await new_project(ref, server, "blood")
+            reader = FrameReader()
+            while True:
+                data = link.stdout.read1(65536)
+                assert data
+                state = step(resolver, "feed", data=data.hex())
+                assert state["live"] and not state["error"]
+                if any(f["type"] == "event" and f["subscription"] == 1 for f in reader.push(data)):
+                    break
+            assert not step(resolver, "lost")["bot"]
+            print("PASS operator resolution, real management event, clear on disconnect")
+        thread = await create_thread(ref, project, "Blood", permission_mode="approval_required")
         with process([executable, thread]) as probe, process(route, server.env) as bridge:
             hello = step(probe, "open")
             assert bytes.fromhex(hello["wire"]) == encode_frame(

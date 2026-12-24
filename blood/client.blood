@@ -49,6 +49,9 @@ pub struct Contact {
 /// One thread on one ordered link. Capture epoch with every displayed action.
 pub struct Client {
     pub thread: str,
+    pub target: Option<Target> = .None,
+    pub tasks: Vec<Task> = [],
+    priv management_seq: u64 = 0,
     pub host: Host = Host {},
     pub contact: Contact = Contact {},
     pub title: str = "",
@@ -87,7 +90,7 @@ pub fn Client.lost(mut c: Client) {
     }
     if !c.reader.complete() { c.error = "malformed" }
     c = Client {
-        thread: c.thread.clone(), epoch: c.epoch + 1,
+        thread: c.thread.clone(), target: c.target.clone(), epoch: c.epoch + 1,
         error: c.error.clone(), unknown: c.unknown.clone(), result: c.result.clone(),
     }
 }

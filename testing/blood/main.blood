@@ -21,7 +21,7 @@ priv fn step(mut c: botlib.client.Client, v: std.json.Value) -> std.bytes.Bytes 
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let args = std.os.args()
     if args.is_empty() { return }
-    let c = botlib.client.open(args[0])
+    let c = if args.len() == 2 { botlib.client.resolve(args[0], args[1]) } else { botlib.client.open(args[0]) }
     let line = std.bytes.Bytes.new()
     let chunk = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut chunk)? > 0 {
@@ -33,7 +33,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.
                 let info = "\u{7b}\"wire\":\"$data\",\"live\":${c.live},\"epoch\":${c.epoch},\"version\":${c.version},\"sequence\":${c.sequence}"
                 let status = ",\"error\":${std.json.encode(c.error)},\"result\":${std.json.encode(c.result)},\"unknown\":${std.json.encode(c.unknown)}"
                 let state = ",\"turns\":${std.json.encode(c.turns)},\"items\":${std.json.encode(c.items)},\"pending\":${std.json.encode(c.pending)},\"streaming\":${std.json.encode(c.streaming)}"
-                std.sys.Stdio.write_out("$info$status$state}\n")?
+                let target = ",\"thread\":${std.json.encode(c.thread)},\"bot\":${std.json.encode(c.contact.bot)},\"log\":${std.json.encode(c.host.log_id)},\"tasks\":${std.json.encode(c.tasks)}"
+                std.sys.Stdio.write_out("$info$status$state$target}\n")?
                 line.clear()
             } else { line.push_byte(b) }
         }

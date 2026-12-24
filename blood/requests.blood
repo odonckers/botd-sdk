@@ -52,3 +52,8 @@ pub fn answer(call: u64, thread: str, command: str, id: str, option: str, agent:
     let choice = std.json.encode(option)
     command_frame(call, thread, command, "{\"type\":\"answer_$key\",\"$key\":$target,\"answer\":{\"kind\":\"choose\",\"option\":$choice}}")
 }
+
+/// Explicit operator inventory. Never fall back to the ordinary shell on refusal.
+pub fn management(call: u64, sub: u64) -> std.bytes.Bytes {
+    frame("{\"type\":\"request\",\"id\":$call,\"body\":{\"method\":\"subscribe_management\",\"subscription\":$sub}}")
+}

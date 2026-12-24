@@ -27,7 +27,7 @@ priv fn reply(mut c: Client, v: std.json.Value, failed: bool) {
     let id = num(v, "id")
     let body = botlib.field(v, "body")
     let code = botlib.text(v, "code")
-    if failed && (id == 0 || id == c.subscribe_call) {
+    if failed && (id == 0 || id == c.subscribe_call || (id == 1 && c.target is .Some(_))) {
         failure(mut c, code)
         return
     }
@@ -69,7 +69,12 @@ priv fn apply(mut c: Client, f: botlib.Frame, mut out: std.bytes.Bytes) {
             return
         }
         c.host = host
-        subscribe(mut c, mut out, false)
+        if c.target is .Some(target) {
+            let selection = target.clone()
+            begin_management(mut c, selection, mut out)
+        } else {
+            subscribe(mut c, mut out, false)
+        }
         return
     }
     if f.kind == "response" {
@@ -81,6 +86,11 @@ priv fn apply(mut c: Client, f: botlib.Frame, mut out: std.bytes.Bytes) {
         failure(mut c, "malformed")
         return
     }
+    if num(v, "subscription") == 1 && c.target is .Some(target) {
+        let selection = target.clone()
+        management_frame(mut c, selection, f, mut out)
+        return
+    }
     if num(v, "subscription") != c.sub { return }
     let body = botlib.field(v, "body")
     let seq = num(v, "sequence")
@@ -88,6 +98,13 @@ priv fn apply(mut c: Client, f: botlib.Frame, mut out: std.bytes.Bytes) {
         if c.live || botlib.text(body, "kind") != "thread" || !restore(mut c, botlib.field(body, "stream")) {
             failure(mut c, "malformed")
             return
+        }
+        if c.target is .Some(target) {
+            let role = botlib.field(botlib.field(botlib.field(body, "stream"), "thread"), "role")
+            if c.contact.bot != target.bot || botlib.text(role, "type") != "standing" {
+                failure(mut c, "identity_changed")
+                return
+            }
         }
         c.sequence = seq
         c.live = true

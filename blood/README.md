@@ -24,6 +24,16 @@ Render `c.items`, `c.streaming`, `c.turns`, `c.contact` and `c.pending` as untru
 
 Empty action output means no write. Only botd commits decisions, grants authority, persists history and schedules work. Wait for the daemon's events. Check `c.error`, `c.result` and `c.unknown` (last uncertain command ID). Reconcile uncertain outcomes on the original daemon before taking another action. No automatic command replay.
 
+## Resolve a standing thread
+
+For an explicit operator action such as `--host nas attach chief`, the application selects the configured, trusted route for `nas`. Never construct a shell command from a bot or host name. Pass that bridge's bytes to `let c = botlib.client.resolve("nas", "chief")` with the same loop above. The alias need not match the server name.
+
+Wait for `c.live`. The client requires an operator hello, subscribes to management, selects exactly one matching name with a bot UUID and standing thread UUID, then checks the thread's standing role and owner. Read `c.host.server`, `c.host.log_id`, `c.contact.bot`, `c.thread` and the bot's `c.tasks`. Management inventory is separate from public directory discovery.
+
+Wire v1 supplies a server name and event log UUID. Neither authenticates the daemon. The trusted transport must verify the endpoint before exchanging bytes. Keep the route bound to that endpoint. Only reuse a live selection on that same trusted route. `c.start()` checks the previous binding again. To use a separate client on the same verified route, pass the complete live `c.target` value inside `.Some` to `botlib.client.pinned(target)`. Never treat a cached name, inventory row or log UUID as authorization.
+
+A missing or ambiguous match, refusal, removal, changed binding or management gap closes the view. Discard queued UI actions. Reconnect explicitly on a trusted route and require a new selection for changed identity. The client never falls back to a remembered thread. A user-selected ordinary session still uses `open(thread)`.
+
 ## Verify
 
 From the repository root with Blood 0.0.22 and Clang 16 or newer, run:
