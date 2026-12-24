@@ -53,6 +53,15 @@ func TestSettingsChoices(t *testing.T) {
 	c := connectTo(t, fake.routes()...)
 	defer c.Close()
 	ctx := testContext(t)
+	// Only the settings helper tolerates individual unknown controls.
+	// A generated request still requires a correctly typed response.
+	bot, err := json.Marshal(fixtureBot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Request(ctx, protocol.RequestBody{Method: "read_bot_settings", Bot: bot}); !IsCode(err, "malformed") {
+		t.Fatal("typed request accepted a string in place of a boolean", err)
+	}
 	form, err := c.ReadBotSettings(ctx, fixtureBot)
 	if err != nil || form.AtomicDescriptionAvatar() || form.Avatar == nil || *form.Avatar.Value != "future" || strings.Join(form.Avatar.Choices, ",") != "orbit" {
 		t.Fatal("unexpected choices", err)

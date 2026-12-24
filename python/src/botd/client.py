@@ -43,6 +43,29 @@ ANSWERS = {
     "create_pairing_code": "pairing_code",
     "list_devices": "devices",
     "revoke_device": "device_revoked",
+    "revoke_peer_link": "peer_link_revoked",
+    "review_peer_restage": "peer_send_review",
+    "restage_peer_task": "peer_restage_attempted",
+    "review_peer_send": "peer_send_review",
+    "send_peer_task": "peer_sent",
+    "read_peer_decision": "peer_decision_status",
+    "review_peer_task": "peer_task_review",
+    "decide_peer_task": "peer_task_decision",
+    "read_bot_settings": "bot_settings",
+    "preview_bot_model": "bot_model_impact",
+    "save_bot_settings": "bot_settings_saved",
+    "list_contacts": "contacts",
+    "resolve_contact": "contacts",
+    "subscribe_management": "subscribed",
+    "inspect_turn": "turn_observation",
+    "run_proposal": "proposal",
+    "release_proposal": "proposal",
+    "read_proposal_answer": "proposal_answer",
+    "grant_proposal": "proposal",
+    "read_proposal": "proposal",
+    "revoke_proposal": "proposal",
+    "propose_task": "proposal_received",
+    "create_guest_code": "pairing_code",
 }
 
 HELLO_SECONDS = 30.0
@@ -214,7 +237,9 @@ class Client:
         if form is not None and form._session is not self._directory_session:
             raise BotdError("config_conflict", "Read the settings again.")
         try:
-            answer = await self.request(body)
+            # The settings projection checks its own response kind and reports
+            # a missing save acknowledgment as malformed.
+            answer = await self._call(body)
         except BotdError as error:
             known = (
                 "unknown_method",
@@ -313,7 +338,7 @@ class Client:
         raises `not_connected`, and one whose connection dropped before the answer `outcome_unknown`.
         """
         method = body.get("method")
-        if method in ("subscribe", "unsubscribe"):
+        if method in ("subscribe", "subscribe_management", "unsubscribe"):
             raise ValueError("Views manage subscriptions: use client.shell() or client.thread().")
         answer = await self._call(body)
         expected = ANSWERS.get(method, None)

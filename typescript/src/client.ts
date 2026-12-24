@@ -44,13 +44,36 @@ const ANSWERS = {
   create_pairing_code: "pairing_code",
   list_devices: "devices",
   revoke_device: "device_revoked",
+  revoke_peer_link: "peer_link_revoked",
+  review_peer_restage: "peer_send_review",
+  restage_peer_task: "peer_restage_attempted",
+  review_peer_send: "peer_send_review",
+  send_peer_task: "peer_sent",
+  read_peer_decision: "peer_decision_status",
+  review_peer_task: "peer_task_review",
+  decide_peer_task: "peer_task_decision",
+  read_bot_settings: "bot_settings",
+  preview_bot_model: "bot_model_impact",
+  save_bot_settings: "bot_settings_saved",
+  list_contacts: "contacts",
+  resolve_contact: "contacts",
+  subscribe_management: "subscribed",
+  inspect_turn: "turn_observation",
+  run_proposal: "proposal",
+  release_proposal: "proposal",
+  read_proposal_answer: "proposal_answer",
+  grant_proposal: "proposal",
+  read_proposal: "proposal",
+  revoke_proposal: "proposal",
+  propose_task: "proposal_received",
+  create_guest_code: "pairing_code",
 } as const satisfies Record<RequestBody["method"], ResponseBody["kind"]>;
 
 type Method = RequestBody["method"];
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 /** A request this client sends for you: everything but subscriptions, which views manage. */
-export type Request = Exclude<RequestBody, { method: "subscribe" | "unsubscribe" }>;
+export type Request = Exclude<RequestBody, { method: "subscribe" | "subscribe_management" | "unsubscribe" }>;
 /** The answer to a request of method `M`. */
 export type Answer<M extends Method> = Extract<ResponseBody, { kind: (typeof ANSWERS)[M] }>;
 /** A request that carries a command id, without it: the client mints one. */

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  # botd and bot, built once from the commit whose schema protocol/ holds,
+  # The combined botd CLI, built once from the commit whose schema protocol/ holds,
   # for every package's tests against a real server.
   botd:
     runs-on: ubuntu-latest
@@ -31,9 +31,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: botd
-          path: |
-            botd/target/release/botd
-            botd/target/release/bot
+          path: botd/target/release/botd
           retention-days: 3
 
   typescript:
@@ -62,7 +60,13 @@ jobs:
       - run: npm test
         env:
           BOTD_BIN: ${{ runner.temp }}/botd/botd
-          BOT_BIN: ${{ runner.temp }}/botd/bot
+      - name: Exercise directory visibility and settings on disposable servers
+        working-directory: .
+        env:
+          BOTD_BIN: ${{ runner.temp }}/botd/botd
+        run: |
+          python3 -IB testing/contacts/live.py "$BOTD_BIN" 124 typescript
+          python3 -IB testing/contacts/live.py "$BOTD_BIN" 132 typescript --settings
 
   python:
     needs: botd
@@ -89,7 +93,13 @@ jobs:
       - run: uv run pytest
         env:
           BOTD_BIN: ${{ runner.temp }}/botd/botd
-          BOT_BIN: ${{ runner.temp }}/botd/bot
+      - name: Exercise directory visibility and settings on disposable servers
+        working-directory: .
+        env:
+          BOTD_BIN: ${{ runner.temp }}/botd/botd
+        run: |
+          python3 -IB testing/contacts/live.py "$BOTD_BIN" 124 python
+          python3 -IB testing/contacts/live.py "$BOTD_BIN" 132 python --settings
 
   go:
     needs: botd
@@ -116,7 +126,13 @@ jobs:
       - run: go test -race ./...
         env:
           BOTD_BIN: ${{ runner.temp }}/botd/botd
-          BOT_BIN: ${{ runner.temp }}/botd/bot
+      - name: Exercise directory visibility and settings on disposable servers
+        working-directory: .
+        env:
+          BOTD_BIN: ${{ runner.temp }}/botd/botd
+        run: |
+          python3 -IB testing/contacts/live.py "$BOTD_BIN" 124 go
+          python3 -IB testing/contacts/live.py "$BOTD_BIN" 132 go --settings
 
   # Bitloop's bindings: the Rust crate, and that its Swift bindings generate.
   bitloop:
@@ -174,4 +190,10 @@ jobs:
       - run: swift test
         env:
           BOTD_BIN: ${{ github.workspace }}/botd/target/release/botd
-          BOT_BIN: ${{ github.workspace }}/botd/target/release/bot
+      - name: Exercise directory visibility and settings on disposable servers
+        working-directory: .
+        env:
+          BOTD_BIN: ${{ github.workspace }}/botd/target/release/botd
+        run: |
+          python3 -IB testing/contacts/live.py "$BOTD_BIN" 124 swift
+          python3 -IB testing/contacts/live.py "$BOTD_BIN" 132 swift --settings

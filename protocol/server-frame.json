@@ -523,10 +523,75 @@
         "media_type"
       ]
     },
+    "AvatarSetting": {
+      "description": "Supported built-in animations for this server. Never includes the poster.",
+      "type": "object",
+      "properties": {
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "choices"
+      ]
+    },
     "BotId": {
       "description": "A bot: a named agent with a stream, a standing thread and a memory.\nIt comes from the bot's file, so renaming the file keeps it.",
       "type": "string",
       "format": "uuid"
+    },
+    "BotName": {
+      "description": "A bot's name as the memory server knows the bot's agent: 1 to 64\nlowercase ASCII letters, digits and `-`, and never `person`, which names\nthe person's mind.",
+      "type": "string",
+      "not": {
+        "const": "person"
+      },
+      "pattern": "^[a-z0-9-]{1,64}$"
+    },
+    "BotSettings": {
+      "description": "A projection of the saved file, separate from the running bot.",
+      "type": "object",
+      "properties": {
+        "atomic_description_avatar": {
+          "description": "Exactly one description operation and one animation operation together.",
+          "type": "boolean"
+        },
+        "avatar": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AvatarSetting"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bot": {
+          "$ref": "#/$defs/BotId"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot",
+        "revision"
+      ]
     },
     "BotSummary": {
       "description": "A bot as the shell shows it.",
@@ -728,6 +793,52 @@
             "decision"
           ]
         }
+      ]
+    },
+    "ContactAvatar": {
+      "description": "An app-bundled animation. Unknown identifiers always use local fallback.",
+      "type": "string",
+      "enum": [
+        "orbit",
+        "blink",
+        "bounce"
+      ]
+    },
+    "ContactEntry": {
+      "description": "One authenticated lookup result. Separate from administrative bot summaries.",
+      "type": "object",
+      "properties": {
+        "avatar": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContactAvatar"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/BotId"
+        },
+        "name": {
+          "$ref": "#/$defs/BotName"
+        },
+        "standing_thread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "name"
       ]
     },
     "ContentHash": {
@@ -1131,6 +1242,11 @@
           "description": "Read and subscribe.",
           "type": "string",
           "const": "observer"
+        },
+        {
+          "description": "Scoped directory access. Proposals require a separate grant.",
+          "type": "string",
+          "const": "guest"
         }
       ]
     },
@@ -1281,6 +1397,11 @@
           "description": "A `configure` change that does not fit the schema, names a file that\nis not there, or would break a rule of the bot files. Nothing was\nwritten. The message says which key and why.",
           "type": "string",
           "const": "invalid_config"
+        },
+        {
+          "description": "The form is no longer current. Read again before saving.",
+          "type": "string",
+          "const": "config_conflict"
         },
         {
           "description": "On TCP, the hello carried no token, or one that is unknown or\nrevoked. Sent after a fixed delay, and the connection closes.",
@@ -2615,6 +2736,14 @@
         }
       ]
     },
+    "ObservationGap": {
+      "type": "string",
+      "enum": [
+        "unsupported",
+        "unobserved",
+        "handshake_failed"
+      ]
+    },
     "OrderKind": {
       "description": "What a task waits for from a task it comes after. Only a task that is\ndone lets it go.",
       "oneOf": [
@@ -2844,6 +2973,14 @@
         "title",
         "root",
         "created_at"
+      ]
+    },
+    "ProviderFeature": {
+      "type": "string",
+      "enum": [
+        "tool_call",
+        "streaming",
+        "usage"
       ]
     },
     "Question": {
@@ -3844,6 +3981,325 @@
       "description": "What a request got. Its `kind` matches the request's method.",
       "oneOf": [
         {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string"
+            },
+            "bot": {
+              "$ref": "#/$defs/BotId"
+            },
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "proposal_answer"
+            }
+          },
+          "required": [
+            "kind",
+            "command",
+            "bot",
+            "answer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "proposal"
+            },
+            "proposal": {
+              "$ref": "#/$defs/TaskProposal"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "proposal_received"
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enrollment": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "peer_link_revoked"
+            },
+            "revision": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "enrollment",
+            "revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "peer_send_review"
+            },
+            "parent": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "review": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "parent",
+            "command",
+            "review",
+            "summary"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "peer_restage_attempted"
+            },
+            "parent": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "kind",
+            "parent",
+            "command",
+            "task"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "peer_sent"
+            },
+            "parent": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "kind",
+            "parent",
+            "command",
+            "task"
+          ]
+        },
+        {
+          "description": "Recorded intent only. The review identifies the decision attempt.",
+          "type": "object",
+          "properties": {
+            "approved": {
+              "type": "boolean"
+            },
+            "at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "peer_decision_status"
+            },
+            "review": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "kind",
+            "task",
+            "review",
+            "approved",
+            "at"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "brief": {
+              "type": "string"
+            },
+            "from": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Address"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "peer_task_review"
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TaskId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "recipient": {
+              "$ref": "#/$defs/Address"
+            },
+            "review": {
+              "$ref": "#/$defs/CommandId"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task",
+            "review",
+            "from",
+            "recipient",
+            "title",
+            "brief"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "approved": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "peer_task_decision"
+            },
+            "task": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "kind",
+            "task",
+            "approved"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bot_settings"
+            },
+            "settings": {
+              "$ref": "#/$defs/BotSettings"
+            }
+          },
+          "required": [
+            "kind",
+            "settings"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bot_settings_saved"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bot": {
+              "$ref": "#/$defs/BotId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "bot_model_impact"
+            },
+            "replace_thread": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "bot",
+            "replace_thread"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entries": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ContactEntry"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "contacts"
+            }
+          },
+          "required": [
+            "kind",
+            "entries"
+          ]
+        },
+        {
           "description": "The subscription started. With `resumed`, the events after the\nrequest's `after` follow; otherwise a snapshot follows.",
           "type": "object",
           "properties": {
@@ -3883,6 +4339,26 @@
           "$ref": "#/$defs/ServerInfo",
           "required": [
             "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "turn_observation"
+            },
+            "result": {
+              "$ref": "#/$defs/TurnInspection"
+            },
+            "thread": {
+              "$ref": "#/$defs/ThreadId"
+            }
+          },
+          "required": [
+            "kind",
+            "thread",
+            "result"
           ]
         },
         {
@@ -4180,6 +4656,106 @@
         "body"
       ]
     },
+    "Result_of_Set_of_ProviderFeature_or_ObservationGap": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Ok": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ProviderFeature"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "Ok"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Err": {
+              "$ref": "#/$defs/ObservationGap"
+            }
+          },
+          "required": [
+            "Err"
+          ]
+        }
+      ]
+    },
+    "Result_of_Set_of_ToolKind_or_ObservationGap": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Ok": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ToolKind"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "Ok"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Err": {
+              "$ref": "#/$defs/ObservationGap"
+            }
+          },
+          "required": [
+            "Err"
+          ]
+        }
+      ]
+    },
+    "Result_of_Set_of_Tuple_of_ToolKind_and_ToolDecision_or_ObservationGap": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Ok": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "$ref": "#/$defs/ToolDecision"
+                  }
+                ]
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "Ok"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Err": {
+              "$ref": "#/$defs/ObservationGap"
+            }
+          },
+          "required": [
+            "Err"
+          ]
+        }
+      ]
+    },
     "ResyncFrame": {
       "description": "The server ended a subscription the client must take again from a\nsnapshot. No frame for it follows.",
       "type": "object",
@@ -4223,6 +4799,11 @@
           "description": "Read and subscribe. Every request that would change state is\nrefused with `forbidden`.",
           "type": "string",
           "const": "observer"
+        },
+        {
+          "description": "Scoped directory access. Proposals require a separate grant.",
+          "type": "string",
+          "const": "guest"
         },
         {
           "description": "A harness agent the server started, connected on the local socket.\nReads like an observer and can never answer a decision.",
@@ -4899,6 +5480,75 @@
         }
       ]
     },
+    "TaskProposal": {
+      "description": "An owner-reserved slot for one untrusted proposal. Never an execution grant.",
+      "type": "object",
+      "properties": {
+        "bot": {
+          "$ref": "#/$defs/BotId"
+        },
+        "command": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "device": {
+          "$ref": "#/$defs/DeviceName"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "person": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revoked_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "submitted_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "device",
+        "person",
+        "bot",
+        "created_at",
+        "expires_at"
+      ]
+    },
     "TaskResult": {
       "description": "How a task ended, as `read_task` tells it.",
       "oneOf": [
@@ -4978,6 +5628,13 @@
         },
         "id": {
           "$ref": "#/$defs/TaskId"
+        },
+        "journal_len": {
+          "description": "Journal entries, including repeated lines with the same timestamp.\nZero is also the fallback for older senders.",
+          "type": "integer",
+          "format": "uint",
+          "default": 0,
+          "minimum": 0
         },
         "needs_user": {
           "description": "Whether anything of the task waits on the user.",
@@ -5133,6 +5790,49 @@
           "type": "string",
           "const": "soul"
         }
+      ]
+    },
+    "TextRun": {
+      "description": "An immutable execution claim. No finish time means the outcome may be unknown.",
+      "type": "object",
+      "properties": {
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "released_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "started_at"
       ]
     },
     "Thread": {
@@ -6003,12 +6703,12 @@
       "description": "What started a thread, so it can be found again by how it began.",
       "oneOf": [
         {
-          "description": "A session started from the TUI or with `bot new`.",
+          "description": "A session started from the TUI or with `botd new`.",
           "type": "string",
           "const": "session"
         },
         {
-          "description": "A quick question asked with `bot ask`.",
+          "description": "A quick question asked with `botd ask`.",
           "type": "string",
           "const": "ask"
         }
@@ -6322,6 +7022,14 @@
       "type": "integer",
       "format": "int64"
     },
+    "ToolDecision": {
+      "type": "string",
+      "enum": [
+        "asked",
+        "allowed",
+        "refused"
+      ]
+    },
     "ToolKind": {
       "description": "A kind of tool an agent may use, in botd's own terms. Each harness\nadapter maps a set of kinds to its CLI's own controls.",
       "oneOf": [
@@ -6497,6 +7205,63 @@
       "description": "One turn of a thread, started by one user message.",
       "type": "string",
       "format": "uuid"
+    },
+    "TurnInspection": {
+      "description": "One read of a live, plain session. Never replayed.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "observation": {
+              "$ref": "#/$defs/TurnObservation"
+            },
+            "status": {
+              "type": "string",
+              "const": "observed"
+            },
+            "turn": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "required": [
+            "status",
+            "turn",
+            "observation"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "unavailable"
+            }
+          },
+          "required": [
+            "status"
+          ]
+        }
+      ]
+    },
+    "TurnObservation": {
+      "description": "Transient evidence, never a permission or an event in the thread log.",
+      "type": "object",
+      "properties": {
+        "enforcement": {
+          "$ref": "#/$defs/Result_of_Set_of_Tuple_of_ToolKind_and_ToolDecision_or_ObservationGap"
+        },
+        "offered": {
+          "$ref": "#/$defs/Result_of_Set_of_ToolKind_or_ObservationGap"
+        },
+        "provider": {
+          "$ref": "#/$defs/Result_of_Set_of_ProviderFeature_or_ObservationGap"
+        }
+      },
+      "required": [
+        "offered",
+        "enforcement",
+        "provider"
+      ]
     },
     "TurnOutcome": {
       "description": "How a turn ended, as the harness reported it or as recovery decided.",

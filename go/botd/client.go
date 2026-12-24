@@ -20,27 +20,50 @@ import (
 
 // answers says what each request method is answered with.
 var answers = map[string]string{
-	"subscribe":           "subscribed",
-	"unsubscribe":         "unsubscribed",
-	"describe_server":     "server",
-	"thread_command":      "outcome",
-	"project_command":     "outcome",
-	"bot_command":         "outcome",
-	"submit_task":         "task_submitted",
-	"read_task":           "task",
-	"capture":             "capture_stored",
-	"item_output":         "item_output",
-	"curate_memory":       "memory",
-	"query_activity":      "activity",
-	"prune_activity":      "pruned",
-	"configure":           "configured",
-	"agent_command":       "command_result",
-	"report_presence":     "presence_reported",
-	"register_notifier":   "notifier_registered",
-	"unregister_notifier": "notifier_unregistered",
-	"create_pairing_code": "pairing_code",
-	"list_devices":        "devices",
-	"revoke_device":       "device_revoked",
+	"subscribe":            "subscribed",
+	"unsubscribe":          "unsubscribed",
+	"describe_server":      "server",
+	"thread_command":       "outcome",
+	"project_command":      "outcome",
+	"bot_command":          "outcome",
+	"submit_task":          "task_submitted",
+	"read_task":            "task",
+	"capture":              "capture_stored",
+	"item_output":          "item_output",
+	"curate_memory":        "memory",
+	"query_activity":       "activity",
+	"prune_activity":       "pruned",
+	"configure":            "configured",
+	"agent_command":        "command_result",
+	"report_presence":      "presence_reported",
+	"register_notifier":    "notifier_registered",
+	"unregister_notifier":  "notifier_unregistered",
+	"create_pairing_code":  "pairing_code",
+	"list_devices":         "devices",
+	"revoke_device":        "device_revoked",
+	"revoke_peer_link":     "peer_link_revoked",
+	"review_peer_restage":  "peer_send_review",
+	"restage_peer_task":    "peer_restage_attempted",
+	"review_peer_send":     "peer_send_review",
+	"send_peer_task":       "peer_sent",
+	"read_peer_decision":   "peer_decision_status",
+	"review_peer_task":     "peer_task_review",
+	"decide_peer_task":     "peer_task_decision",
+	"read_bot_settings":    "bot_settings",
+	"preview_bot_model":    "bot_model_impact",
+	"save_bot_settings":    "bot_settings_saved",
+	"list_contacts":        "contacts",
+	"resolve_contact":      "contacts",
+	"subscribe_management": "subscribed",
+	"inspect_turn":         "turn_observation",
+	"run_proposal":         "proposal",
+	"release_proposal":     "proposal",
+	"read_proposal_answer": "proposal_answer",
+	"grant_proposal":       "proposal",
+	"read_proposal":        "proposal",
+	"revoke_proposal":      "proposal",
+	"propose_task":         "proposal_received",
+	"create_guest_code":    "pairing_code",
 }
 
 // Options says how to connect.
@@ -119,9 +142,10 @@ type Client struct {
 // pending is a request waiting for its answer: a caller's request, a
 // view's subscribe, or one whose answer nobody needs.
 type pending struct {
-	reply chan reply
-	sub   *sub
-	wire  protocol.SubscriptionId
+	projectSettings bool
+	reply           chan reply
+	sub             *sub
+	wire            protocol.SubscriptionId
 }
 
 type reply struct {
@@ -285,7 +309,7 @@ func (c *Client) Request(ctx context.Context, body protocol.RequestBody) (protoc
 }
 
 func (c *Client) request(ctx context.Context, body protocol.RequestBody, scope *connectionScope) (protocol.ResponseBody, error) {
-	if body.Method == "subscribe" || body.Method == "unsubscribe" {
+	if body.Method == "subscribe" || body.Method == "subscribe_management" || body.Method == "unsubscribe" {
 		return protocol.ResponseBody{}, errorf("unexpected", "Views manage subscriptions: use Shell or Thread.")
 	}
 	reply, err := c.exchangeOn(ctx, body, nil, scope)
@@ -587,7 +611,17 @@ func (c *Client) receive(frame protocol.ServerFrame) {
 		p, ok := c.pending[*frame.ID]
 		delete(c.pending, *frame.ID)
 		var body protocol.ResponseBody
-		if err := json.Unmarshal(frame.Body, &body); err != nil {
+		var err error
+		if p.projectSettings {
+			var header struct {
+				Kind string `json:"kind"`
+			}
+			err = json.Unmarshal(frame.Body, &header)
+			body.Kind = header.Kind
+		} else {
+			err = json.Unmarshal(frame.Body, &body)
+		}
+		if err != nil {
 			why := "botd sent an answer this package cannot read: " + err.Error()
 			if p.reply != nil {
 				p.reply <- reply{err: errorf("malformed", "%s", why)}

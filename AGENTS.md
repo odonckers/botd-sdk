@@ -20,25 +20,25 @@ Client packages for [botd](https://github.com/odonckers/botd)'s wire protocol, o
 
 TypeScript, in `typescript/`:
 
-- `npm test`: unit and protocol tests. With `BOTD_BIN` and `BOT_BIN` set to botd's binaries, also runs against a real server in a temporary home. botd runs its own PostgreSQL 16 or newer, and refuses to run as root.
+- `npm test`: unit and protocol tests. With `BOTD_BIN` set to the combined botd executable, also runs against a real server in a temporary home. botd runs its own PostgreSQL 16 or newer, and refuses to run as root.
 - `npm run typecheck`, `npm run build`, `npm run format`.
 - `npm run protocol -- --check`: fails when the generated types are stale.
 
 Python, in `python/`, with [uv](https://docs.astral.sh/uv/):
 
-- `uv run pytest`: unit and protocol tests, and with `BOTD_BIN` and `BOT_BIN` set, the tests against a real server.
+- `uv run pytest`: unit and protocol tests, and with `BOTD_BIN` set, the tests against a real server.
 - `uv run ruff check`, `uv run ruff format`, `uv build`.
 - `uv run python scripts/protocol.py --check`: fails when the generated types are stale.
 
 Go, in `go/`:
 
-- `go test -race ./...`: unit and protocol tests, and with `BOTD_BIN` and `BOT_BIN` set, the tests against a real server.
+- `go test -race ./...`: unit and protocol tests, and with `BOTD_BIN` set, the tests against a real server.
 - `go vet ./...`, `gofmt -l .`, `go build ./...`.
 - `go run ./internal/protocolgen -schema ../protocol -out protocol/types.go -check`: fails when the generated types are stale.
 
 Swift, from the root, on macOS for the TCP and TLS transport (Network.framework). On Linux the package builds with swift-crypto and runs every test but those over TCP:
 
-- `swift test`: unit tests and tests against a fake server. With `BOTD_BIN` and `BOT_BIN` set, also runs against a real server in a temporary home under `/tmp`, over its socket and, on macOS, paired over TCP. botd runs its own PostgreSQL 16 or newer, and refuses to run as root.
+- `swift test`: unit tests and tests against a fake server. With `BOTD_BIN` set, also runs against a real server in a temporary home under `/tmp`, over its socket and, on macOS, paired over TCP. botd runs its own PostgreSQL 16 or newer, and refuses to run as root.
 - `python3 swift/scripts/protocol.py --check`: fails when `swift/Sources/BotdClient/Wire.swift` is stale.
 
 Bitloop, in `bitloop/`:
