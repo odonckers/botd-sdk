@@ -70,9 +70,9 @@ def run(executable):
                 and lost["epoch"] > live["epoch"]
             )
             for change in (
-                dict(server="other"),
-                dict(log_id="changed"),
-                dict(role="guest"),
+                {"server": "other"},
+                {"log_id": "changed"},
+                {"role": "guest"},
             ):
                 with connect(probe, listener) as conn:
                     conn.sendall(

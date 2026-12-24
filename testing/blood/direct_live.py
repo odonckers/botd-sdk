@@ -71,11 +71,11 @@ async def run(server, executable):
             assert not state["unknown"]
             request = state["pending"][0]
             assert request["id"] == actual.thread["requests"][0]["id"]
-            choice = dict(
-                command=command_id(),
-                id=request["id"],
-                option=request["options"][0]["id"],
-            )
+            choice = {
+                "command": command_id(),
+                "id": request["id"],
+                "option": request["options"][0]["id"],
+            }
             assert not step(probe, "answer", epoch=ready["epoch"], **choice)["wire"]
             assert step(probe, "answer", epoch=state["epoch"], **choice)["wire"]
             final = poll(
