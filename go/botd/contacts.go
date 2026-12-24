@@ -3,7 +3,7 @@ package botd
 import (
 	"regexp"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // ContactKey is a portable reference. Use only a certificate pin verified on this connection.

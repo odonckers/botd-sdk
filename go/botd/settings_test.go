@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 const fixtureBot protocol.BotId = "00000000-0000-4000-8000-000000000007"

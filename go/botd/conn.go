@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // open tries each route in order, and says hello on the first that

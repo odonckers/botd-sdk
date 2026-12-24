@@ -3,7 +3,7 @@
 A Go client for [botd](https://github.com/odonckers/botd)'s wire protocol. Connect to botd on this machine or another, keep live views of its sessions, bots and tasks, and send commands. Go 1.24 or newer.
 
 ```sh
-go get github.com/odonckers/botd-sdk/go
+go get github.com/odonckers/botlib/go/botd@latest
 ```
 
 ```go
@@ -27,7 +27,7 @@ for {
 
 [`examples/`](./examples) has a session watcher and a program that starts a session and prints the reply as it streams.
 
-The package is `github.com/odonckers/botd-sdk/go/botd`. Frame types are in `github.com/odonckers/botd-sdk/go/protocol`. Everything is safe for concurrent use.
+The package is `github.com/odonckers/botlib/go/botd`. Frame types are in `github.com/odonckers/botlib/go/protocol`. Everything is safe for concurrent use.
 
 ## Connecting
 

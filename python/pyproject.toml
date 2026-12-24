@@ -16,8 +16,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/odonckers/botd-sdk/tree/main/python"
-Repository = "https://github.com/odonckers/botd-sdk"
+Homepage = "https://github.com/odonckers/botlib/tree/main/python"
+Repository = "https://github.com/odonckers/botlib"
 
 [dependency-groups]
 dev = [

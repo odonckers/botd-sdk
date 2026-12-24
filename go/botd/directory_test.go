@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 func TestDirectoryAvatars(t *testing.T) {

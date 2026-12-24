@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/odonckers/botd-sdk/go/botd"
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/botd"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 func main() {

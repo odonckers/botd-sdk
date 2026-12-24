@@ -1,4 +1,4 @@
-# botd-sdk
+# botlib
 
 Packages for building on [botd](https://github.com/odonckers/botd)'s open protocols: a client for front ends, and later a memory server, in TypeScript, Python, Go and Swift.
 
@@ -10,11 +10,15 @@ botd is a daemon that runs bots and sessions on top of coding agents. Anyone can
 | ---------- | ------------------------------------------ | ------------- |
 | TypeScript | [`@botd/client`](./typescript)             | Ready to try  |
 | Python     | [`botd`](./python)                         | Ready to try  |
-| Go         | [`github.com/odonckers/botd-sdk/go`](./go) | Ready to try  |
+| Go         | [`github.com/odonckers/botlib/go`](./go) | Ready to try  |
 | Swift      | [`BotdClient`](#swift), a SwiftPM product  | Ready to try  |
 | Rust       | `botd-client`, in botd itself              | Used by `bot` |
 
-Nothing is published to a registry yet.
+These packages are available from source. The Go module now lives at
+`github.com/odonckers/botlib/go`. Update all imports together and run
+`go mod tidy`. A repository redirect alone cannot change a Go module path.
+The npm, Python and Swift package names are unchanged.
+See the [client guide](https://botd.sh/libraries).
 
 ## What every client does
 

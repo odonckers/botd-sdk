@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/odonckers/botd-sdk/go/protocol"
+	"github.com/odonckers/botlib/go/protocol"
 )
 
 // Sync says how current a view is.
