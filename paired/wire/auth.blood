@@ -1,0 +1,146 @@
+namespace paired
+
+@derive(std.Json)
+priv struct Record {
+    host: str, port: u16, fingerprint: str, token: str, device: str,
+    server: str, role: str, log_id: str, bot: str, address: str,
+}
+
+priv fn role_ok(role: str) -> bool {
+    role == "observer" || role == "operator" || role == "guest"
+}
+
+priv fn valid(address: str, server: str) -> bool {
+    let parts = address.split("@")
+    parts.len() == 2 && label(parts[0]) && label(server) && parts[1] == server
+}
+
+priv fn dial(host: str, port: u16, pin: str) -> Session needs { Platform } {
+    let id = Platform.dial(bytes(host).view_of(), port, bytes(pin).view_of())
+    if id == -2 { return Session { error: "certificate_changed" } }
+    if id <= 0 { return Session { error: "unreachable" } }
+    Session { id: id }
+}
+
+priv fn exchange(mut s: Session, request: str) -> std.json.Value needs { Platform } {
+    let wire = botlib.frame(request)
+    if !s.write(wire.view_of()) { return .Null }
+    let reply = packet(mut s, false)
+    let v = decode(mut s, reply)
+    if !s.error.is_empty() { return .Null }
+    if botlib.text(v, "type") == "error" {
+        let code = botlib.text(v, "code")
+        if code == "invalid_code" || code == "version_mismatch" || code == "forbidden" {
+            stop(mut s, code)
+        } else { stop(mut s, "refused") }
+        return .Null
+    }
+    v
+}
+
+priv fn greet(mut s: Session, auth: str) -> std.json.Value needs { Platform } {
+    let v = exchange(mut s, "{\"type\":\"hello\",\"protocol\":1,\"client\":\"botlib-blood\",$auth}")
+    if !s.error.is_empty() { return .Null }
+    s.server = botlib.text(v, "server")
+    s.role = botlib.text(v, "role")
+    s.log_id = botlib.text(v, "log_id")
+    if botlib.text(v, "type") != "hello" || (botlib.field(v, "protocol").as_u64() ?? 0) != 1
+        || (botlib.field(v, "heartbeat_ms").as_u64() ?? 0) == 0 || !uuid(s.log_id)
+        || !label(s.server) || !role_ok(s.role) {
+        stop(mut s, "malformed")
+    }
+    v
+}
+
+priv fn authenticate(r: Record) -> Session needs { Platform } {
+    if !r.token.starts_with("bdt_") || !hex(r.token, 4) || !label(r.device) || r.device == "local"
+        || !valid(r.address, r.server) || !role_ok(r.role) || !uuid(r.log_id) {
+        return Session { error: "malformed" }
+    }
+    let s = dial(r.host, r.port, r.fingerprint)
+    if !s.error.is_empty() { return s }
+    let token = r.token
+    let hello = greet(mut s, "\"token\":\"$token\"")
+    if !s.error.is_empty() { return s }
+    if s.server != r.server || s.log_id != r.log_id || s.role != r.role || !botlib.field(hello, "paired").is_null() {
+        stop(mut s, "identity_changed")
+        return s
+    }
+    let address = std.json.encode(r.address)
+    let v = exchange(mut s, "{\"type\":\"request\",\"id\":1,\"body\":{\"method\":\"resolve_contact\",\"address\":$address}}")
+    if !s.error.is_empty() { return s }
+    let body = botlib.field(v, "body")
+    let entries = botlib.field(body, "entries")
+    let row = entries.at(0) ?? .Null
+    let name = botlib.text(row, "name")
+    let server = s.server
+    if botlib.text(v, "type") != "response" || (botlib.field(v, "id").as_u64() ?? 0) != 1
+        || botlib.text(body, "kind") != "contacts" || !entries.is_array() {
+        stop(mut s, "malformed")
+    } else if entries.len() == 0 {
+        stop(mut s, "forbidden")
+    } else if entries.len() != 1 || botlib.text(row, "id") != r.bot || "$name@$server" != r.address {
+        stop(mut s, "identity_changed")
+    } else {
+        s.hello = botlib.frame(hello.encode())
+        s.bot = r.bot.clone()
+        s.device = r.device.clone()
+    }
+    s
+}
+
+/// Recheck a saved account's certificate, daemon, role and exact bot before returning a stream.
+pub fn connect(pin: str, bot: str) -> Session needs { Platform } {
+    if !hex(pin, 0) || !uuid(bot) { return Session { error: "invalid_identity" } }
+    let data = std.bytes.Bytes.zeroed(4096).into_vec()
+    let n = Platform.load(bytes("$pin/$bot").view_of(), mut data)
+    if n == 0 { return Session { error: "missing_account" } }
+    if n < 0 { return Session { error: "keychain" } }
+    let r = std.json.decode_bytes<Record>(data[0..n.to_u64()]) ?? return Session { error: "malformed" }
+    if r.fingerprint != pin || r.bot != bot { return Session { error: "identity_changed" } }
+    authenticate(r)
+}
+
+/// Pair a new account once. The invitation fingerprint and intended bot UUID must be trusted.
+pub fn pair(host: str, port: u16, pin: str, code: str, name: str, address: str, bot: str) -> Session needs { Platform } {
+    let normalized = normalize(code)
+    let parts = address.split("@")
+    if !hex(pin, 0) || !uuid(bot) || parts.len() != 2 || !valid(address, parts[1])
+        || normalized.is_empty() || name.len() > 128 || host.is_empty() || host.len() > 253 || port == 0 {
+        return Session { error: "invalid_invitation" }
+    }
+    let key = bytes("$pin/$bot")
+    let data = std.bytes.Bytes.zeroed(4096).into_vec()
+    let exists = Platform.load(key.view_of(), mut data)
+    if exists < 0 { return Session { error: "keychain" } }
+    if exists > 0 { return Session { error: "account_exists" } }
+    let s = dial(host, port, pin)
+    if !s.error.is_empty() { return s }
+    let secret = bytes(normalized)
+    let out = std.bytes.Bytes.zeroed(64).into_vec()
+    if Platform.proof(s.id, secret.view_of(), mut out, []) != 1 {
+        stop(mut s, "invalid_proof")
+        return s
+    }
+    let proof = out.to_str_ascii() ?? ""
+    let device_name = std.json.encode(name)
+    let v = greet(mut s, "\"pair\":{\"proof\":\"$proof\",\"name\":$device_name}")
+    if !s.error.is_empty() { return s }
+    let paired = botlib.field(v, "paired")
+    let expected = botlib.text(paired, "proof")
+    if !hex(expected, 0) || Platform.proof(s.id, secret.view_of(), mut out, bytes(expected).view_of()) != 1 {
+        stop(mut s, "invalid_proof")
+        return s
+    }
+    s.close()
+    let record = Record {
+        host: host.clone(), port: port, fingerprint: pin.clone(), token: botlib.text(paired, "token"),
+        device: botlib.text(paired, "device"), role: s.role.clone(), server: s.server.clone(),
+        log_id: s.log_id.clone(), bot: bot.clone(), address: address.clone(),
+    }
+    let live = authenticate(record)
+    if live.error.is_empty() && Platform.save(key.view_of(), bytes(std.json.encode(record)).view_of()) != 1 {
+        stop(mut live, "keychain")
+    }
+    live
+}

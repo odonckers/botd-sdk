@@ -1,0 +1,140 @@
+namespace paired
+
+/// Provide on the connection's dedicated worker thread.
+pub extern service Platform {
+    fn dial(host: [u8], port: u16, pin: [u8]) -> i64 = "bw_open"
+    fn finish(id: i64) = "bw_close"
+    fn proof(id: i64, code: [u8], mut out: [u8], expected: [u8]) -> i32 = "bw_proof"
+    fn receive(id: i64, mut data: [u8], timeout: i32) -> i32 = "bw_read"
+    fn send(id: i64, data: [u8]) -> i32 = "bw_write"
+    fn load(key: [u8], mut data: [u8]) -> i32 = "bw_load"
+    fn save(key: [u8], data: [u8]) -> i32 = "bw_save"
+}
+
+/// A live authenticated Wire connection or a terminal error.
+pub struct Session {
+    priv id: i64 = 0,
+    pub error: str = "",
+    pub hello: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub device: str = "",
+    pub role: str = "",
+    pub server: str = "",
+    pub log_id: str = "",
+    pub bot: str = "",
+}
+
+priv fn bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b
+}
+
+priv fn normalize(code: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b == 45 || b == 32 || b == 9 || b == 10 { continue }
+        if b >= 97 && b <= 122 { b -= 32 }
+        if b == 79 { b = 48 }
+        if b == 73 || b == 76 { b = 49 }
+        if !(b >= 48 && b <= 57) && !(b >= 65 && b <= 90 && b != 85) { return "" }
+        out.push_byte(b)
+    }
+    if out.len() == 16 { out.to_str() ?? "" } else { "" }
+}
+
+priv fn hex(s: str, start: u64) -> bool {
+    if s.len() != start + 64 { return false }
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if !(b >= 48 && b <= 57) && !(b >= 97 && b <= 102) { return false }
+    }
+    true
+}
+
+priv fn label(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != 45 && !(b >= 48 && b <= 57) && !(b >= 97 && b <= 122) { return false }
+    }
+    true
+}
+
+priv fn uuid(s: str) -> bool {
+    let parsed = std.Uuid.parse(s) ?? std.Uuid.nil()
+    parsed.text() == s && s != "00000000-0000-0000-0000-000000000000"
+}
+
+/// End the connection. Does not alter saved accounts.
+pub fn Session.close(mut s: Session) needs { Platform } {
+    Platform.finish(s.id)
+    s.id = 0
+}
+
+priv fn stop(mut s: Session, reason: str) needs { Platform } {
+    s.close()
+    s.error = reason.clone()
+}
+
+/// Write all framed bytes. Never retry a failed command automatically.
+pub fn Session.write(mut s: Session, data: [u8]) -> bool needs { Platform } {
+    if s.id == 0 { return false }
+    if Platform.send(s.id, data) != 1 {
+        stop(mut s, "closed")
+        return false
+    }
+    true
+}
+
+priv fn exact(mut s: Session, size: u64, idle: bool) -> std.bytes.Bytes needs { Platform } {
+    let data = std.bytes.Bytes.zeroed(size).into_vec()
+    let at: u64 = 0
+    while at < size {
+        let n = Platform.receive(s.id, mut data[at..size], if idle && at == 0 { 250 } else { 10000 })
+        if n <= 0 {
+            if n < 0 || !idle || at > 0 { stop(mut s, "closed") }
+            return std.bytes.Bytes.new()
+        }
+        at += n.to_u64()
+    }
+    std.bytes.Bytes.from_vec(data)
+}
+
+priv fn packet(mut s: Session, idle: bool) -> std.bytes.Bytes needs { Platform } {
+    let header = exact(mut s, 4, idle)
+    if header.is_empty() { return header }
+    let size = std.bytes.load_u32_be(header.view_of(), 0).to_u64()
+    if size == 0 || size > botlib.LIMIT || (!idle && size > 65536) {
+        stop(mut s, "malformed")
+        return std.bytes.Bytes.new()
+    }
+    let data = exact(mut s, size, false)
+    if data.is_empty() { return data }
+    header.push_bytes(data.view_of())
+    header
+}
+
+priv fn decode(mut s: Session, frame: std.bytes.Bytes) -> std.json.Value needs { Platform } {
+    if frame.is_empty() { return .Null }
+    let reader = botlib.Reader.new()
+    let frames = reader.read(frame.view_of())
+    if frames.len() != 1 || frames[0].server_kind() == .Malformed {
+        stop(mut s, "malformed")
+        return .Null
+    }
+    let value = frames[0].value.clone()
+    if frames[0].kind == "error" && botlib.text(value, "code") == "unauthenticated" {
+        stop(mut s, "unauthenticated")
+    }
+    value
+}
+
+/// One framed message. Empty with no error means idle.
+pub fn Session.read(mut s: Session) -> std.bytes.Bytes needs { Platform } {
+    if s.id == 0 { return std.bytes.Bytes.new() }
+    let frame = packet(mut s, true)
+    let _ = decode(mut s, frame)
+    if !s.error.is_empty() { return std.bytes.Bytes.new() }
+    frame
+}

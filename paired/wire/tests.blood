@@ -1,0 +1,15 @@
+namespace paired
+
+test "Wire proof input accepts Crockford aliases and refuses invalid lengths and alphabet" {
+    assert normalize("7kq2-M9XD-4TRB-HCoW") == "7KQ2M9XD4TRBHC0W"
+    assert normalize("7kq2-M9XD-4TRB-HCUW").is_empty()
+    assert normalize("7kq2-M9XD-4TRB-HC").is_empty()
+}
+
+test "identity is qualified and canonical" {
+    assert valid("chief@nas", "nas")
+    assert !valid("chief@nas", "other")
+    assert !valid("chief@@nas", "nas")
+    assert !uuid("00000000-0000-0000-0000-000000000000")
+    assert !hex("123", 0)
+}
