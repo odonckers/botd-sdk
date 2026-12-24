@@ -78,16 +78,27 @@ priv fn restore(mut c: Client, stream: std.json.Value) -> bool {
     c.streaming.clear()
     for i in 0..turns.len() {
         let row = turns.at(i) ?? .Null
+        let state = botlib.field(row, "state")
+        let phase = botlib.text(state, "phase")
         c.turns.push(Turn {
-            id: botlib.text(row, "id"), phase: botlib.text(botlib.field(row, "state"), "phase"),
+            id: botlib.text(row, "id"), phase: phase.clone(),
+            outcome: if phase == "finishing" || phase == "settled" { turn_outcome(state) } else { "" },
             interrupted: botlib.field(row, "interrupt_requested").as_bool() ?? false,
         })
     }
     snapshot_items(mut c, thread)
     for i in 0..requests.len() {
         let row = requests.at(i) ?? .Null
-        if botlib.field(row, "resolution").is_null() {
-            c.pending.push(choice_request(botlib.text(row, "id"), botlib.text(row, "turn"), botlib.field(row, "details"), false))
+        let id = botlib.text(row, "id")
+        let turn = botlib.text(row, "turn")
+        if !register(mut c, id, turn) { return false }
+        let p = choice_request(id, turn, botlib.field(row, "details"), false)
+        let resolution = botlib.field(row, "resolution")
+        if resolution.is_null() {
+            c.pending.push(p)
+        } else {
+            let .Some(done) = resolved(p, resolution) else { return false }
+            c.resolved.push(done)
         }
     }
     for i in 0..decisions.len() {
@@ -117,19 +128,38 @@ priv fn delta(mut c: Client, d: std.json.Value) {
     c.streaming.push(Item { id: id, turn: turn, kind: channel, text: part, status: "" })
 }
 
-priv fn resolves(p: Pending, resolution: std.json.Value) -> bool {
+priv fn turn_outcome(row: std.json.Value) -> str {
+    let kind = botlib.text(botlib.field(row, "outcome"), "kind")
+    if kind == "completed" || kind == "interrupted" || kind == "failed" { kind } else { "" }
+}
+
+priv fn register(mut c: Client, id: str, turn: str) -> bool {
+    if id.is_empty() || turn.is_empty() || c.request_order.contains(id) { return false }
+    let index = c.request_order.len()
+    c.request_order.insert(id.clone(), index)
+    true
+}
+
+priv fn resolved(p: Pending, resolution: std.json.Value) -> Option<Resolved> {
     let kind = botlib.text(resolution, "kind")
-    if kind == "withdrawn" || kind == "expired" { return true }
-    if kind != "answered" { return false }
+    let done = Resolved { id: p.id.clone(), turn: p.turn.clone(), resolution: kind.clone() }
+    if kind == "withdrawn" || kind == "expired" { return .Some(done) }
+    if kind != "answered" { return .None }
     let answer = botlib.field(resolution, "answer")
-    let mode = botlib.text(answer, "kind")
-    if mode == "answers" { return p.options.is_empty() && botlib.field(answer, "answers").is_object() }
-    if mode != "choose" { return false }
+    done.answer = botlib.text(answer, "kind")
+    if done.answer == "answers" && p.options.is_empty() && botlib.field(answer, "answers").is_object() {
+        return .Some(done)
+    }
+    if done.answer != "choose" { return .None }
     let selected = botlib.text(answer, "option")
     for choice in p.options {
-        if choice.id == selected { return true }
+        if choice.id == selected {
+            if !done.option.is_empty() { return .None }
+            done.option = choice.id.clone()
+            done.label = choice.label.clone()
+        }
     }
-    false
+    if done.option.is_empty() { .None } else { .Some(done) }
 }
 
 priv fn fold(mut c: Client, event: std.json.Value) -> bool {
@@ -161,7 +191,7 @@ priv fn fold(mut c: Client, event: std.json.Value) -> bool {
     if kind == "request_opened" {
         let id = botlib.text(event, "request")
         let details = botlib.field(event, "details")
-        if id.is_empty() || turn.is_empty() || !details.is_object() { return false }
+        if !details.is_object() || !register(mut c, id, turn) { return false }
         for p in c.pending {
             if p.id == id { return false }
         }
@@ -170,14 +200,21 @@ priv fn fold(mut c: Client, event: std.json.Value) -> bool {
     if kind == "request_resolved" {
         let request = botlib.text(event, "request")
         if request.is_empty() || turn.is_empty() { return false }
-        let matches: u64 = 0
+        let found: Option<Resolved> = .None
         for p in c.pending {
-            if !p.agent && p.id == request {
-                if p.turn != turn || !resolves(p, botlib.field(event, "resolution")) { return false }
-                matches += 1
+            if !p.agent && p.id == request && p.turn == turn {
+                found = resolved(p, botlib.field(event, "resolution"))
             }
         }
-        if matches != 1 { return false }
+        let .Some(done) = found else { return false }
+        // Snapshots retain opening order even when concurrent requests close out of order.
+        let index = c.request_order.get(request) ?? 0
+        let at = c.resolved.len()
+        c.resolved.push(done)
+        while at > 0 && (c.request_order.get(c.resolved[at - 1].id) ?? 0) > index {
+            c.resolved.swap(at - 1, at)
+            at -= 1
+        }
         c.pending.retain { p => p.agent || p.id != request }
     }
     if kind == "turn_cancelled" || kind == "turn_settled" {
@@ -194,7 +231,10 @@ priv fn fold(mut c: Client, event: std.json.Value) -> bool {
                 if kind == "interrupt_requested" { c.turns[i].interrupted = true }
                 if kind == "turn_starting" { c.turns[i].phase = "starting" }
                 if kind == "turn_running" { c.turns[i].phase = "running" }
-                if kind == "turn_finishing" { c.turns[i].phase = "finishing" }
+                if kind == "turn_finishing" {
+                    c.turns[i].phase = "finishing"
+                    c.turns[i].outcome = turn_outcome(event)
+                }
                 if kind == "turn_settled" { c.turns[i].phase = "settled" }
                 if kind == "turn_cancelled" { c.turns[i].phase = "cancelled" }
             }

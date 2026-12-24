@@ -24,6 +24,16 @@ Render `c.items`, `c.streaming`, `c.turns`, `c.contact` and `c.pending` as untru
 
 Empty action output means no write. Only botd commits decisions, grants authority, persists history and schedules work. Wait for the daemon's events. Check `c.error`, `c.result` and `c.unknown` (last uncertain command ID). A lost reply or `unavailable` preserves the command ID and blocks all further writes, including replacement IDs. After reconnecting, independently verify the outcome on the original daemon. Only then call `c.reconciled(epoch, command)` with that ID and the current epoch. It checks the server, log, role and epoch and unlocks local actions. It cannot verify the outcome itself. If uncertain, leave it blocked. No automatic command replay.
 
+### Recorded outcomes
+
+Read these fields only on a live view. Keep the route, server, log and thread together. Match records by durable ID within that scope.
+
+- `botlib.client.Turn.outcome` is the Wire `turn_finishing.outcome.kind`, retained at settlement and restored from `state.outcome.kind`. Values are `completed`, `interrupted` and `failed`. Empty means unavailable or unknown. A queued cancellation uses `phase == "cancelled"`. The existing `interrupted` flag means someone requested an interrupt.
+- `Client.resolved` holds `botlib.client.Resolved` records in request opening order. All fields are strings. `id` and `turn` identify the harness request. `resolution` is `answered`, `withdrawn` or `expired`. An answered request has `answer` equal to `choose` or `answers`. Only `choose` has an `option` ID and the original `label`, matched by exact ID. Other fields without a value are empty. Treat labels as untrusted display text. Free-text answers and failure messages stay out of this projection.
+- Live resolutions and snapshots use the same matching rules. A missing or ambiguous choice triggers resubscription on an event and closes a malformed snapshot. A gap, resync or disconnect clears the projected outcomes. Revoking an alias drops the view. Only a fresh authoritative view can repopulate it.
+
+These records grant no authority. A submitted command or local key never produces an outcome. Keep uncertain commands blocked even if an answer appears. Wire v1 supplies no request ID on a tool item. Display item status, request choice and turn outcome separately. A shared turn does not establish causality.
+
 ## Resolve a standing thread
 
 For an explicit operator action such as `--host nas attach chief`, the application selects the configured, trusted route for `nas`. Never construct a shell command from a bot or host name. Pass that bridge's bytes to `let c = botlib.client.resolve("nas", "chief")` with the same loop above. The alias need not match the server name.
@@ -36,7 +46,7 @@ A missing or ambiguous match, refusal, removal, changed binding or management ga
 
 ## Scope
 
-The SDK handles the Wire v1 envelope and the thread operations above. It preserves JSON extensions and limits nesting to 64. It does not implement every method or validate every nested schema. The shared client projects a transcript window, streaming channels, turn phases, tool names and status, unresolved choices and operator task summaries. Tool output retrieval, free-text forms, task management commands and public contact discovery remain outside this slice.
+The SDK handles the Wire v1 envelope and the thread operations above. It preserves JSON extensions and limits nesting to 64. It does not implement every method or validate every nested schema. The shared client projects a transcript window, streaming channels, turn phases and outcomes, tool names and status, pending choices, resolved harness requests and operator task summaries. Tool output retrieval, free-text forms, task management commands and public contact discovery remain outside this slice.
 
 Keep one thread client per user selection. Epochs are local to that client instance. Drop all pending input when replacing it. A malformed request resolution, thread gap or competing answer triggers a new snapshot. A management gap invalidates the whole route selection. Only one command can be in flight. A lost response may still represent a committed change.
 
@@ -48,6 +58,7 @@ From the repository root with Blood 0.0.22 and Clang 16 or newer, run:
 python3 testing/blood/schema.py --check
 blood check
 blood test --engine vm
+blood test --engine native
 blood lint
 blood build probe.main --dev -o ./wire-probe
 PYTHONPATH=python/src python3 testing/blood/replay.py ./wire-probe

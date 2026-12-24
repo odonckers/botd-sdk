@@ -22,13 +22,15 @@ test "operator resolves an exact bot UUID and loses authority on removal" {
     let row = "{\"id\":\"$BOT\",\"name\":\"chief\",\"standing_thread\":\"$THREAD\"}"
     assert !inventory(mut c, row).is_empty()
     assert !c.live
-    let snap = "{\"type\":\"snapshot\",\"subscription\":2,\"sequence\":7,\"body\":{\"kind\":\"thread\",\"stream\":{\"id\":\"$THREAD\",\"version\":1,\"thread\":{\"id\":\"$THREAD\",\"role\":{\"type\":\"standing\",\"bot\":\"$BOT\"},\"items\":[],\"turns\":[],\"requests\":[]}}}}"
+    let snap = "{\"type\":\"snapshot\",\"subscription\":2,\"sequence\":7,\"body\":{\"kind\":\"thread\",\"stream\":{\"id\":\"$THREAD\",\"version\":1,\"thread\":{\"id\":\"$THREAD\",\"role\":{\"type\":\"standing\",\"bot\":\"$BOT\"},\"items\":[],\"turns\":[{\"id\":\"u\",\"state\":{\"phase\":\"settled\",\"outcome\":{\"kind\":\"failed\"}}}],\"requests\":[{\"id\":\"r\",\"turn\":\"u\",\"details\":{\"kind\":\"approval\"},\"resolution\":{\"kind\":\"expired\"}}]}}}}"
     assert receive(mut c, snap).is_empty()
     assert c.live && c.thread == THREAD && c.contact.bot == BOT
+    assert c.turns[0].outcome == "failed" && c.resolved[0].resolution == "expired"
     let epoch = c.epoch
     let removed = "{\"type\":\"event\",\"subscription\":1,\"previous\":7,\"sequence\":8,\"body\":{\"kind\":\"shell\",\"changes\":[{\"kind\":\"bot_removed\",\"bot\":\"$BOT\"}]}}"
     assert receive(mut c, removed).is_empty()
     assert c.closed && !c.live && c.contact.bot.is_empty()
+    assert c.turns.is_empty() && c.resolved.is_empty()
     assert c.send(epoch, "c", "t", "i", "hello").is_empty()
 }
 
