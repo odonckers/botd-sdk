@@ -38,3 +38,39 @@ test "gap invalidates approval even after a fresh snapshot" {
     assert c.unknown == "yes"
     assert !c.live && c.pending.is_empty()
 }
+
+test "a competing answer invalidates the choice and asks for a snapshot" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let old = c.epoch
+    assert !c.answer(old, "a", "r", "allow_once").is_empty()
+    let resubscribe = receive(mut c, r#"{"type":"response","id":2,"body":{"kind":"outcome","result":"rejected","rejection":{"type":"request_not_open","request":"r"}}}"#)
+    assert !resubscribe.is_empty() && !c.live && c.pending.is_empty()
+    assert c.error == "request_not_open"
+    let fresh = c.epoch
+    assert c.answer(fresh, "b", "r", "allow_once").is_empty()
+}
+
+test "an agent choice uses decision identity and never a harness request" {
+    let c = open("t")
+    connect(mut c)
+    let raw = r#"{"type":"snapshot","subscription":1,"sequence":3,"body":{"kind":"thread","stream":{"id":"t","version":2,"thread":{"id":"t","turns":[],"items":[],"requests":[],"decisions":[{"id":"d","state":"open","question":"which","options":["left","right"]}]}}}}"#
+    assert receive(mut c, raw).is_empty()
+    let epoch = c.epoch
+    let a = c.answer(epoch, "a", "d", "left")
+    let reader = botlib.Reader.new()
+    let frames = reader.read(a.view_of())
+    let command = botlib.field(botlib.field(frames[0].value, "body"), "command")
+    assert botlib.text(command, "type") == "answer_decision"
+    assert botlib.text(command, "decision") == "d"
+}
+
+test "missing event payload clears authority instead of advancing the cursor" {
+    let c = open("t")
+    connect(mut c)
+    snapshot(mut c)
+    let bad = receive(mut c, r#"{"type":"event","subscription":1,"sequence":8,"previous":7}"#)
+    assert bad.is_empty()
+    assert c.closed && c.error == "malformed" && c.pending.is_empty()
+}

@@ -1,32 +1,13 @@
 """Drive a native consumer and a Rust bridge in a disposable botd home."""
 
 import asyncio
-import json
 import os
 import shutil
-import subprocess
 import sys
-from contextlib import contextmanager
 
-from botd import FrameReader, command_id, encode_frame
+from botd import FrameReader, apply_delta, apply_thread_record, command_id, encode_frame, thread_from_snapshot
+from replay import process, step
 from tests.test_botd import Server, create_thread, local, new_project, settled
-
-
-@contextmanager
-def process(argv, env=None):
-    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as child:
-        try:
-            yield child
-        finally:
-            if child.poll() is None:
-                child.terminate()
-            child.wait(timeout=5)
-
-
-def step(probe, op, **fields):
-    probe.stdin.write(json.dumps(dict(op=op, **fields)).encode() + b"\n")
-    probe.stdin.flush()
-    return json.loads(probe.stdout.readline())
 
 
 def write(bridge, state):
@@ -45,6 +26,120 @@ def pump(probe, bridge, until):
             return state
 
 
+async def check_stream(ref, project, executable, route, env):
+    thread = await create_thread(ref, project, "Streaming")
+    with process([executable, thread]) as probe, process(route, env) as bridge:
+        write(bridge, step(probe, "open"))
+        ready = pump(probe, bridge, lambda s: s["live"])
+        view = await ref.thread(thread).until(lambda t: t.thread is not None, live=True)
+        reference = thread_from_snapshot(view.stream)
+        turn = command_id()
+        write(
+            bridge,
+            step(
+                probe,
+                "send",
+                epoch=ready["epoch"],
+                command=command_id(),
+                turn=turn,
+                item=command_id(),
+                text="fix the test",
+            ),
+        )
+        reader = FrameReader()
+        streamed = False
+        while True:
+            data = bridge.stdout.read1(65536)
+            assert data
+            for frame in reader.push(data):
+                state = step(probe, "feed", data=encode_frame(frame).hex())
+                assert not state["error"]
+                write(bridge, state)
+                if frame["type"] == "delta":
+                    reference = apply_delta(reference, frame["delta"])
+                    streamed = True
+                elif frame["type"] == "event":
+                    reference = apply_thread_record(reference, frame["body"])
+                    assert reference is not None
+                assert [(x["turn"], x["id"], x["kind"], x["text"]) for x in state["streaming"]] == [
+                    (x.turn, x.item, x.channel, x.text) for x in reference.streaming
+                ]
+                if settled(turn)(reference):
+                    assert streamed and not state["streaming"]
+                    assert state["version"] == reference.stream["version"]
+                    assert any(i["kind"] == "command" and i["status"] for i in state["items"])
+                    print("PASS real streaming, tool progress and settlement agree with Python")
+                    return
+
+
+async def check_loss_and_cancel(ref, project, executable, route, env):
+    thread = await create_thread(ref, project, "Transport", permission_mode="approval_required")
+    running, queued, command = command_id(), command_id(), command_id()
+    with process([executable, thread]) as probe:
+        with process(route, env) as bridge:
+            write(bridge, step(probe, "open"))
+            ready = pump(probe, bridge, lambda s: s["live"])
+            submitted = step(
+                probe,
+                "send",
+                epoch=ready["epoch"],
+                command=command,
+                turn=running,
+                item=command_id(),
+                text="approval: hold",
+            )
+            write(bridge, submitted)
+            # Observe the commit independently, without delivering the reply to Blood.
+            view = ref.thread(thread)
+            await view.until(lambda t: any(not r.get("resolution") for r in t.thread["requests"]), live=True)
+        lost = step(probe, "lost")
+        assert lost["unknown"] == command and lost["result"] == "outcome_unknown"
+        with process(route, env) as fresh:
+            write(fresh, step(probe, "open"))
+            resumed = pump(probe, fresh, lambda s: s["live"])
+            assert len(resumed["turns"]) == 1 and len(resumed["pending"]) == 1
+            assert resumed["unknown"] == command
+            assert not step(
+                probe,
+                "send",
+                epoch=resumed["epoch"],
+                command=command,
+                turn=running,
+                item=command_id(),
+                text="duplicate",
+            )["wire"]
+            write(
+                fresh,
+                step(
+                    probe,
+                    "send",
+                    epoch=resumed["epoch"],
+                    command=command_id(),
+                    turn=queued,
+                    item=command_id(),
+                    text="queued",
+                ),
+            )
+            state = pump(probe, fresh, lambda s: len(s["turns"]) == 2 and s["result"] == "accepted")
+            assert state["turns"][-1]["phase"] == "queued"
+            for turn, kind, phase in [(queued, "cancel_queued_turn", "cancelled"), (running, "interrupt", "settled")]:
+                action = step(probe, "cancel", epoch=state["epoch"], command=command_id(), turn=turn)
+                (request,) = FrameReader().push(bytes.fromhex(action["wire"]))
+                assert request["body"]["command"]["type"] == kind
+                write(fresh, action)
+                state = pump(
+                    probe,
+                    fresh,
+                    lambda s, turn=turn, phase=phase: (
+                        s["result"] == "accepted" and any(t["id"] == turn and t["phase"] == phase for t in s["turns"])
+                    ),
+                )
+            actual = await view.until(settled(running), live=True)
+            assert actual.thread["turns"][-1]["state"]["phase"] == "cancelled"
+            assert not state["pending"]
+            print("PASS lost reply after real commit, reconnect, queued cancellation and running interrupt")
+
+
 async def run(server, executable):
     ref = await local(server)
     try:
@@ -53,7 +148,7 @@ async def run(server, executable):
             write(link, step(resolver, "open"))
             state = pump(resolver, link, lambda s: s["live"])
             shell = await ref.shell().until(lambda s: bool(s.get("bots")), live=True)
-            chief, = [bot for bot in shell["bots"] if bot["name"] == "chief"]
+            (chief,) = [bot for bot in shell["bots"] if bot["name"] == "chief"]
             assert state["bot"] == chief["id"] and state["thread"] == chief["standing_thread"]
             assert state["log"] == ref.hello["log_id"]
             project = await new_project(ref, server, "blood")
@@ -76,8 +171,15 @@ async def run(server, executable):
             write(bridge, hello)
             ready = pump(probe, bridge, lambda s: s["live"])
             turn = command_id()
-            sent = step(probe, "send", epoch=ready["epoch"], command=command_id(), turn=turn,
-                        item=command_id(), text="approval: clean up")
+            sent = step(
+                probe,
+                "send",
+                epoch=ready["epoch"],
+                command=command_id(),
+                turn=turn,
+                item=command_id(),
+                text="approval: clean up",
+            )
             assert sent["wire"]
             write(bridge, sent)
             waiting = pump(probe, bridge, lambda s: s["pending"] and s["result"] == "accepted")
@@ -87,7 +189,7 @@ async def run(server, executable):
             original = next(r for r in actual.thread["requests"] if not r.get("resolution"))
             assert request["id"] == original["id"]
             assert request["options"][0]["id"] == original["details"]["options"][0]["id"]
-            choice = dict(id=request["id"], option=request["options"][0]["id"])
+            choice = {"id": request["id"], "option": request["options"][0]["id"]}
             assert not step(probe, "answer", epoch=ready["epoch"], command=command_id(), **choice)["wire"]
             answer = step(probe, "answer", epoch=waiting["epoch"], command=command_id(), **choice)
             assert answer["wire"]
@@ -105,6 +207,8 @@ async def run(server, executable):
                 for key in ("items", "turns", "pending", "version"):
                     assert restored[key] == final[key], key
                 print("PASS reconnect snapshot agrees with folded state")
+        await check_stream(ref, project, executable, route, server.env)
+        await check_loss_and_cancel(ref, project, executable, route, server.env)
     finally:
         ref.close()
 

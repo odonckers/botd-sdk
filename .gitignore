@@ -5,3 +5,5 @@
 
 # Blood compiler store
 .blood/
+/wire-probe
+/testing/blood/__pycache__/

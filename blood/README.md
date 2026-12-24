@@ -1,8 +1,8 @@
 # Blood Wire client
 
-Blood 0.0.22, package `botlib`, repository subdirectory `blood`. No capabilities or external packages. Pin a reviewed commit with `Dep { name: "botlib", source: .Git { url: "https://github.com/odonckers/botlib.git", rev: "<commit>", path: "blood" } }`. Run `blood pkg lock`. Namespaces are fully qualified.
+Blood 0.0.22, package `botlib`, repository subdirectory `blood`. No capabilities or external packages. Pin a reviewed commit with `Dep { name: "botlib", source: .Git { url: "https://github.com/odonckers/botlib.git", rev: "<commit>", path: "blood" } }`. Run `blood pkg lock` and commit the consumer lockfile. Namespaces are fully qualified.
 
-The public SDK frames [Wire v1](../protocol/) on a byte stream. `botlib.Reader.new().read(chunk)` decodes envelopes. Keep a reader per connection, check `failed` after reads and `complete()` at EOF. `botlib.hello()`, `attach`, `credit`, `detach`, `heartbeat`, `send_message`, `cancel` and `answer` produce big-endian length-prefixed UTF-8 JSON. This subset does not implement pairing or authenticate hosts.
+The public SDK frames [Wire v1](../protocol/) on a byte stream. `botlib.Reader.new().read(chunk)` decodes envelopes. Call `frame.server_kind()` for the generated server tag and required envelope checks. Keep a reader per connection, check `failed` after reads and `complete()` at EOF. `botlib.hello()`, `attach`, `credit`, `detach`, `heartbeat`, `send_message`, `cancel` and `answer` produce big-endian length-prefixed UTF-8 JSON. This subset does not implement pairing or authenticate hosts.
 
 ## Shared thread client
 
@@ -34,20 +34,30 @@ Wire v1 supplies a server name and event log UUID. Neither authenticates the dae
 
 A missing or ambiguous match, refusal, removal, changed binding or management gap closes the view. Discard queued UI actions. Reconnect explicitly on a trusted route and require a new selection for changed identity. The client never falls back to a remembered thread. A user-selected ordinary session still uses `open(thread)`.
 
+## Scope
+
+The SDK handles the Wire v1 envelope and the thread operations above. It preserves JSON extensions and limits nesting to 64. It does not implement every method or validate every nested schema. The shared client projects a transcript window, streaming channels, turn phases, tool names and status, unresolved choices and operator task summaries. Tool output retrieval, free-text forms, task management commands and public contact discovery remain outside this slice.
+
+Keep one thread client per user selection. Epochs are local to that client instance. Drop all pending input when replacing it. A thread gap or a competing answer triggers a new snapshot. A management gap invalidates the whole route selection. Only one command can be in flight. A lost response may still represent a committed change.
+
 ## Verify
 
 From the repository root with Blood 0.0.22 and Clang 16 or newer, run:
 
 ```sh
+python3 testing/blood/schema.py --check
 blood check
 blood test --engine vm
 blood lint
 blood build probe.main --dev -o ./wire-probe
+PYTHONPATH=python/src python3 testing/blood/replay.py ./wire-probe
 export BOTD_BIN=/absolute/path/to/botd
 (cd python && uv sync --locked && PYTHONPATH=. uv run python ../testing/blood/live.py ../wire-probe)
 ```
 
-Use an executable built at [SOURCE](../protocol/SOURCE), PostgreSQL 16+ on PATH and a non-root account. The native test driver uses a disposable Rust daemon and the repository's synthetic Claude harness. It compares pending approval and settled state with the Python SDK. The driver protocol is test-only.
+The [synthetic corpus](../testing/blood/wire-v1.jsonl) holds one server JSON object per line. Encode each separately with Wire framing. Replay uses Python 3.11+ and two native processes. It splits UTF-8 and headers, repeats events, omits one event on the second link, replaces that subscription, compares state and pending requests, reconnects and checks stale input, refusals and malformed bytes. To regenerate server tags after an intentional protocol sync, run `python3 testing/blood/schema.py`.
+
+For the last command, use an executable built at [SOURCE](../protocol/SOURCE), PostgreSQL 16+ on PATH and a non-root account. The native test driver uses a disposable Rust daemon and the repository's synthetic Claude harness. It checks operator resolution, streaming, tool progress, pending approvals and settlement against the Python SDK. It also drops a reply after an independently observed commit, reconnects and cancels queued and running turns. The driver protocol is test-only.
 
 ## Transition and rollback
 
