@@ -1,0 +1,6 @@
+Package {
+    name: "botroute"
+    entry: "botroute.main"
+    deps: [Dep { name: "toml", source: .Blood }]
+    ffi: Ffi { symbols: ["execve"] }
+}

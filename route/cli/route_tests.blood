@@ -1,0 +1,56 @@
+namespace botroute
+
+test "use only an explicitly named bridge, never a default or local fallback" {
+    let config = """
+[hosts.nas]
+routes = [{ kind = "bridge", command = ["ssh", "my-nas", "botd", "bridge"] }]
+[hosts.local]
+default = true
+routes = [{ kind = "socket" }]
+"""
+    let argv = route(config, "nas")
+    assert argv.len() >= 4
+    assert argv[argv.len() - 3] == "my-nas"
+    assert argv[argv.len() - 2] == "botd"
+    assert argv[argv.len() - 1] == "bridge"
+    assert route(config, "missing").is_empty()
+    assert route(config, "NAS").is_empty()
+    assert route(config, "").is_empty()
+    assert route(config, "local").is_empty()
+}
+
+priv fn configured(rows: str) -> str {
+    "[hosts.nas]\nroutes = [$rows]\n"
+}
+
+test "reject arbitrary programs, shell fragments, extra argv, malformed input and ambiguous routes" {
+    let good = r#"{ kind = "bridge", command = ["ssh","user@synthetic.invalid","botd","bridge"] }"#
+    let config = configured(good)
+    let argv = route(config, "nas")
+    assert argv.len() > 4 && argv[0] == "/usr/bin/ssh"
+    assert argv[argv.len() - 4] == "--"
+    assert argv[argv.len() - 3] == "user@synthetic.invalid"
+    assert argv.contains("-oBatchMode=yes") && argv.contains("-oStrictHostKeyChecking=yes")
+    assert route(configured("$good,$good"), "nas").is_empty()
+    assert route(configured(""), "nas").is_empty()
+    assert route("$config$config", "nas").is_empty()
+    assert route(configured(r#"{kind="socket", path="/example.sock"}"#), "nas").is_empty()
+    assert route(configured(r#"{kind="tcp", address="synthetic.invalid:7443"}"#), "nas").is_empty()
+    assert route(configured(r#"{kind="bridge", command=["sh","-c","echo","bridge"]}"#), "nas").is_empty()
+    assert route(configured(r#"{kind="bridge", command=["ssh","h","botd","bridge","extra"]}"#), "nas").is_empty()
+    assert route(configured(r#"{kind="bridge", command=["ssh","h","botd","bridge"], path="other"}"#), "nas").is_empty()
+    assert route(config.replace("botd", "other"), "nas").is_empty()
+    assert route(config.replace("bridge\"]", "other\"]"), "nas").is_empty()
+    assert route(config.replace("user@synthetic.invalid", "h;uname"), "nas").is_empty()
+    assert route(config.replace("user@synthetic.invalid", "user@-V"), "nas").is_empty()
+    assert route(config.replace("user@synthetic.invalid", "-oProxyCommand=bad"), "nas").is_empty()
+    assert route(config.replace("user@synthetic.invalid", "h x"), "nas").is_empty()
+    assert route(config.replace("user@synthetic.invalid", "user@@h"), "nas").is_empty()
+}
+
+test "preserve the explicitly configured split bridge executable" {
+    let config = configured(r#"{kind="bridge", command=["ssh","trusted","bot","bridge"]}"#)
+    let argv = route(config, "nas")
+    assert argv.len() > 4
+    assert argv[argv.len() - 2] == "bot"
+}

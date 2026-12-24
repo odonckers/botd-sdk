@@ -1,0 +1,77 @@
+namespace botroute
+
+priv fn safe_part(value: str) -> bool {
+    if value.is_empty() || value.len() > 253 || value.starts_with("-") || value.starts_with(".") { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !letter && !(b >= 48 && b <= 57) && b != 45 && b != 46 && b != 95 { return false }
+    }
+    true
+}
+
+priv fn valid_destination(dest: str) -> bool {
+    let parts = dest.split("@")
+    if parts.len() == 1 { return safe_part(dest) }
+    parts.len() == 2 && safe_part(parts[0]) && safe_part(parts[1])
+}
+
+/// Resolve exactly one configured SSH route. Empty output is a refusal.
+pub fn route(config: str, alias: str) -> Vec<str> {
+    if !safe_part(alias) { return [] }
+    let parsed = toml.parse_with(config, .V1_0) ?? .Table([])
+    let .Some(hosts) = parsed.get_table("hosts") else { return [] }
+    let .Some(host) = hosts.get_table(alias) else { return [] }
+    let .Some(routes) = host.get_array("routes") else { return [] }
+    if routes.len() != 1 || (routes[0].get_str("kind") ?? "") != "bridge" { return [] }
+    let .Table(fields) = routes[0] else { return [] }
+    if fields.len() != 2 { return [] }
+    let .Some(command) = routes[0].get_array("command") else { return [] }
+    if command.len() != 4 { return [] }
+    let .Str(program) = command[0] else { return [] }
+    let .Str(dest) = command[1] else { return [] }
+    let .Str(remote) = command[2] else { return [] }
+    let .Str(verb) = command[3] else { return [] }
+    if program != "ssh" || !valid_destination(dest) || (remote != "botd" && remote != "bot") || verb != "bridge" {
+        return []
+    }
+    [
+        "/usr/bin/ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+        "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oForwardX11=no",
+        "-oPermitLocalCommand=no", "--", dest.clone(), remote.clone(), "bridge",
+    ]
+}
+
+priv fn path() -> str needs { std.sys.Env } {
+    let config = std.os.env("XDG_CONFIG_HOME") ?? ""
+    if config.starts_with("/") { return "$config/botd/config.toml" }
+    let home = std.os.env("HOME") ?? ""
+    if home.starts_with("/") { return "$home/.config/botd/config.toml" }
+    ""
+}
+
+/// POSIX raw stdio bridge. The child inherits the pipes without a shell or a relay.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 || args[0] != "--host" {
+        std.sys.Stdio.eprintln("usage: botlib-route --host NAME")
+        return 2
+    }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path(), 1048576) ?? std.bytes.Bytes.new()
+    let argv = route(data.to_str() ?? "", args[1])
+    if argv.is_empty() {
+        std.sys.Stdio.eprintln("Expected one explicit SSH bridge route in botd config.toml")
+        return 2
+    }
+    let env = std.sys.EnvMap.empty()
+    for key in ["HOME", "SSH_AUTH_SOCK"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) {
+            env = env.set(key, value) ?? std.sys.EnvMap.empty()
+        }
+    }
+    provide { std.sys.ProcSys } {
+        std.sys.exec_replace("/usr/bin/ssh", argv, env) ?? ()
+    }
+    std.sys.Stdio.eprintln("Could not execute SSH")
+    1
+}
