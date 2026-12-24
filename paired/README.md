@@ -47,12 +47,12 @@ New generic passwords use service `sh.botd.mac`, account `<fingerprint>/<bot UUI
 From this directory on macOS with Clang 16+, Python 3.11+, Blood and Homebrew OpenSSL 3 installed, run
 
 ```sh
-ssl="$(brew --prefix openssl@3)"
-export CPATH="$ssl/include" LIBRARY_PATH="$ssl/lib" PATH="$ssl/bin:$PATH"
 unset BOTD_BIN
 blood pkg fetch && blood check && blood lint
 sh verify.sh
 ```
+
+On macOS the harness discovers OpenSSL with `brew --prefix openssl@3`. Set `OPENSSL_PREFIX` to use a different installation. For a consumer build, run `python3 /path/to/paired/with_openssl.py blood build <entry> --release` from the consumer workspace. The helper wraps `BLOOD_CC` (default `clang`) for that command only. It passes explicit include and library paths because Blood can strip `CPATH` and `LIBRARY_PATH` from compiler subprocesses. Linux keeps its default search paths unless given a prefix.
 
 The harness builds a release probe in a disposable directory. On macOS the copy uses a unique test Keychain service and cleans up its exact synthetic accounts. On Linux the copy uses process memory. The production package has no test storage switch. The VM and native tests check validation. Native loopback tests check TLS, proof direction, identity, role, refusal, account preservation and framing.
 
