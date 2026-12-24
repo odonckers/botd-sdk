@@ -1,12 +1,36 @@
 # Blood Wire client
 
-Blood 0.0.22, package `botlib`, repository subdirectory `blood`. No capabilities or external packages. Pin a reviewed commit with `Dep { name: "botlib", source: .Git { url: "https://github.com/odonckers/botlib.git", rev: "<commit>", path: "blood" } }`. Run `blood pkg lock` and commit the consumer lockfile. Namespaces are fully qualified.
+Blood 0.0.22, package `botlib`, repository subdirectory `blood`. The local socket API needs `std.os.Libc`. Declare `ffi: Ffi {}` in the executable and grant FFI on the dependency path. Pin a reviewed commit with `Dep { name: "botlib", allow_ffi: true, source: .Git { url: "https://github.com/odonckers/botlib.git", rev: "<commit>", path: "blood" } }`. Run `blood pkg lock` and commit the consumer lockfile. Namespaces are fully qualified.
 
 The public SDK frames [Wire v1](../protocol/) on a byte stream. `botlib.Reader.new().read(chunk)` decodes envelopes. Call `frame.server_kind()` for the generated server tag and required envelope checks. Keep a reader per connection, check `failed` after reads and `complete()` at EOF. `botlib.hello()`, `attach`, `credit`, `detach`, `heartbeat`, `send_message`, `cancel` and `answer` produce big-endian length-prefixed UTF-8 JSON. This subset does not implement pairing or authenticate hosts.
 
+## Local socket on Linux and macOS
+
+Pass an absolute socket path from the trusted local route. Run the session on a worker with one owner. A connection never starts a process, opens TCP or tries another route. The kernel peer effective UID must match the caller before the first byte. Blood uses `SO_PEERCRED` on Linux and `getpeereid` on macOS. This trusts processes of the same user. Neither a PID nor a server name proves application identity.
+
+```blood
+provide { std.os.Libc } {
+    let s = botlib.local.session(path, botlib.client.open(thread))
+    defer botlib.local.Session.close(move s)
+    if s.connect() {
+        while !(s.poll(50) is .Closed) {
+            // Read s.client here and service the application's action queue.
+        }
+    }
+}
+```
+
+Use `botlib.client.resolve("local", "chief")` in place of `open(thread)` for a standing thread. Keep the same session for that selection. `connect() -> bool` verifies the peer and writes hello. Wait for `s.client.live` before acting. The first operator hello binds the server, log ID and role. A changed binding closes the link before sending subscription bytes. Only an explicit new selection can accept a different identity.
+
+- `s.poll(timeout_ms: u64) -> botlib.local.Poll` returns `.Idle`, `.Progress` or `.Closed`. Call again on idle. The timeout bounds the read. Protocol writes have a separate one-second budget. Hello must arrive within five seconds. Each side sends a heartbeat when idle for the negotiated interval. Three intervals without a complete envelope close the session.
+- Immediately pass a nonempty action from `s.client` to `s.write(action.view_of(), timeout_ms)` once. On failure, discard the bytes and inspect `s.client.unknown`. Never enqueue encoded commands across connections.
+- `s.disconnect()` invalidates the current epoch. After loss, use caller-controlled backoff and `s.connect()` to request a fresh snapshot. The binding and any uncertain ID survive. Resolve uncertainty as described below before discarding the session.
+
+For a separate framing loop, `botlib.local.open(path: str) -> Option<Link>` returns a verified nonblocking socket or `.None`. A full backlog can refuse the connection immediately. Defer `botlib.local.Link.close(move link)`. `link.read(timeout_ms: u64)` returns `.Data(bytes)` (up to 64 KiB), `.Timeout`, `.Eof` or `.Error`. Keep one Reader per link and enforce the 16 MiB frame limit. `link.write(bytes.view_of(), timeout_ms: u64) -> bool` shares one deadline across partial writes. Both operations cap waits at 60 seconds. Zero polls immediately. EOF, read error and failed write make the link unusable. The raw link leaves Wire identity, heartbeat and reconnect policy to the caller.
+
 ## Shared thread client
 
-Have the application open a trusted bridge route (currently `botd bridge`). Keep stdout binary and stderr separate. The shared client below handles framing itself.
+For a configured bridge, have the application open the trusted route. Keep stdout binary and stderr separate. The shared client below handles framing itself.
 
 ```blood
 let c = botlib.client.open(thread)
@@ -61,15 +85,16 @@ blood test --engine vm
 blood test --engine native
 blood lint
 blood build probe.main --dev -o ./wire-probe
+python3 testing/blood/local.py ./wire-probe
+PYTHONPATH=python/src python3 testing/blood/direct.py ./wire-probe
 PYTHONPATH=python/src python3 testing/blood/replay.py ./wire-probe
 export BOTD_BIN=/absolute/path/to/botd
-(cd python && uv sync --locked && PYTHONPATH=. uv run python ../testing/blood/live.py ../wire-probe)
+(cd python && uv sync --locked && PYTHONPATH=. uv run python ../testing/blood/direct_live.py ../wire-probe)
+(cd python && PYTHONPATH=. uv run python ../testing/blood/live.py ../wire-probe)
 ```
 
 The [synthetic corpus](../testing/blood/wire-v1.jsonl) holds one server JSON object per line. Encode each separately with Wire framing. Replay uses Python 3.11+ and two native processes. It splits UTF-8 and headers, repeats events, omits one event on the second link, replaces that subscription, compares state and pending requests, reconnects and checks stale input, refusals and malformed bytes. To regenerate server tags after an intentional protocol sync, run `python3 testing/blood/schema.py`.
 
-For the last command, use an executable built at [SOURCE](../protocol/SOURCE), PostgreSQL 16+ on PATH and a non-root account. The native test driver uses a disposable Rust daemon and the repository's synthetic Claude harness. It checks operator resolution, streaming, tool progress, pending approvals and settlement against the Python SDK. It also drops a reply after an independently observed commit, reconnects and cancels queued and running turns. The driver protocol is test-only.
+For both live commands, use an executable built at [SOURCE](../protocol/SOURCE), PostgreSQL 16+ on PATH and a non-root account. The native test driver uses a disposable Rust daemon and the repository's synthetic Claude harness. It checks operator resolution, streaming, tool progress, pending approvals and settlement against the Python SDK. It also drops a reply after an independently observed commit, reconnects and cancels queued and running turns. The driver protocol is test-only.
 
-## Transition and rollback
-
-The Rust bridge is temporary. Qualify its Blood replacement independently for byte-stream parity, route isolation, cancellation, heartbeat timeouts and disconnects. Keep credential storage, certificate pinning, pairing, TLS and database authentication in trusted Rust until each replacement passes security and interoperability review. The daemon must independently qualify persistence, authorization, scheduling and recovery. To roll back, remove this dependency and use the existing client and daemon. No storage migration is involved.
+The native socket checks exercise peer rejection, timeout, EOF, stalled writes, fragmented frames, changed identity, missed heartbeats and frame limits. The direct live check compares IDs with Python, drops a committed reply and restarts a disposable daemon. The bridge check runs separately. Neither local route changes pairing or TLS.

@@ -70,7 +70,7 @@ pub fn frame(json: str) -> std.bytes.Bytes {
     out
 }
 
-/// Start an uncredentialed Wire v1 session over a trusted bridge.
+/// Start an uncredentialed Wire v1 session over a trusted transport.
 pub fn hello() -> std.bytes.Bytes {
     frame(r#"{"type":"hello","protocol":1,"client":"botlib-blood 0.1.0"}"#)
 }

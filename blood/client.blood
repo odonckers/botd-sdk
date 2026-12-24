@@ -85,6 +85,8 @@ pub struct Client {
     pub closed: bool = true,
     priv uncertain_host: Host = Host {},
     priv reader: botlib.Reader = botlib.Reader.new(),
+    /// Complete envelopes decoded on this connection, including heartbeats.
+    pub received: u64 = 0,
     priv sub: u64 = 0,
     priv call: u64 = 0,
     priv subscribe_call: u64 = 0,
@@ -113,7 +115,7 @@ pub fn Client.lost(mut c: Client) {
     }
 }
 
-/// Begin a fresh connection. Never feed bytes from the previous bridge afterward.
+/// Begin a fresh connection. Never feed bytes from the previous link afterward.
 pub fn Client.start(mut c: Client) -> std.bytes.Bytes {
     c.lost()
     c.closed = false

@@ -9,7 +9,10 @@ import time
 
 
 def check(executable, mode):
-    with tempfile.TemporaryDirectory() as home, socket.socket(socket.AF_UNIX) as listener:
+    with (
+        tempfile.TemporaryDirectory() as home,
+        socket.socket(socket.AF_UNIX) as listener,
+    ):
         path = home + "/s"
         listener.bind(path)
         listener.listen()
@@ -24,7 +27,10 @@ def check(executable, mode):
                     else:
                         size = int.from_bytes(conn.recv(4, socket.MSG_WAITALL), "big")
                         assert 0 < size < 512
-                        assert json.loads(conn.recv(size, socket.MSG_WAITALL))["type"] == "hello"
+                        assert (
+                            json.loads(conn.recv(size, socket.MSG_WAITALL))["type"]
+                            == "hello"
+                        )
                         time.sleep(0.15)
                         conn.sendall(b"x")
                 assert child.wait(timeout=3) == 0
@@ -35,5 +41,9 @@ def check(executable, mode):
 
 
 if __name__ == "__main__":
+    for path in ("relative", "/" + "x" * 256):
+        subprocess.run(
+            [sys.argv[1], "--socket", path, "invalid"], check=True, timeout=3
+        )
     for case in ("timeout-data-eof", "stall"):
         check(sys.argv[1], case)
