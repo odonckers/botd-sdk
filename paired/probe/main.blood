@@ -1,0 +1,80 @@
+namespace pairprobe
+
+priv fn exercise(args: Vec<str>) -> u8 needs { paired.Platform, std.sys.Stdio } {
+    if args[2] == "live" { return live(args) }
+    let bot = "01900000-0000-7000-8000-000000000012"
+    let port = std.num.parse_u16(args[0]) ?? 0
+    let pin = args[1]
+    if args[2] == "preferred" {
+        let binding = paired.Binding {
+            fingerprint: pin.clone(), log_id: "01900000-0000-7000-8000-000000000013",
+            device: "other", address: "chief@nas", bot: bot.clone(),
+        }
+        if paired.connect_preferred(binding).error != "identity_changed" { return 17 }
+        binding.device = "desk-2"
+        let existing = paired.connect_preferred(binding)
+        if !existing.error.is_empty() || existing.bot != bot { return 18 }
+        existing.close()
+        return 0
+    }
+    let uri = "botd-pair://127.0.0.1:$port?code=7kq2-M9XD-4TRB-HCoW&fp=$pin"
+    let first = paired.pair_uri(uri, pin, "desk", "chief@nas", bot)
+    if !first.error.is_empty() {
+        if first.error == args[2] { return 0 }
+        return 1
+    }
+    let expected = if args[2] == "guest" { "guest" } else { "observer" }
+    if first.device != "desk-2" || first.role != expected { return 2 }
+    first.close()
+    let again = paired.pair("127.0.0.1", port, args[1], "7kq2-M9XD-4TRB-HCoW", "desk", "chief@nas", bot)
+    if again.error != "account_exists" { return 6 }
+    let second = paired.connect(args[1], bot)
+    let outcome = args[2].clone()
+    if outcome == "changed_on_restore" { outcome = "certificate_changed" }
+    if outcome == "role_changed" { outcome = "identity_changed" }
+    if outcome == "guest" { outcome = "" }
+    if second.error != outcome { return 3 }
+    if !second.error.is_empty() { return 0 }
+    let ping = std.bytes.Bytes.new()
+    ping.push_u32_be(20)
+    ping.push_str(r#"{"type":"heartbeat"}"#)
+    if !second.write(ping.view_of()) { return 4 }
+    let reply = second.read()
+    second.close()
+    if reply.is_empty() { return 5 }
+    0
+}
+
+/// Disposable loopback test.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    if !disposable() { return 91 }
+    let args = std.os.args()
+    if args.len() != 3 { return 90 }
+    provide { paired.Platform } { exercise(args) }
+}
+
+priv fn live(args: Vec<str>) -> u8 needs { paired.Platform, std.sys.Stdio } {
+    let input = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in_max(mut input, 128) ?? 0
+    let values = (input.to_str() ?? "").split(" ")
+    if values.len() != 2 { return 11 }
+    let port = std.num.parse_u16(args[0]) ?? 0
+    let s = paired.pair("127.0.0.1", port, args[1], values[0], "desk", "chief@nas", values[1])
+    if !s.error.is_empty() {
+        std.sys.Stdio.eprintln(s.error)
+        return 12
+    }
+    if s.role != "observer" || s.device != "desk" { return 13 }
+    s.close()
+    let active = paired.connect(args[1], values[1])
+    if !active.error.is_empty() { return 14 }
+    std.sys.Stdio.eprintln("connected")
+    let signal = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in_max(mut signal, 1) ?? 0
+    let _ = active.read()
+    if active.error.is_empty() { return 15 }
+    active.close()
+    let denied = paired.connect(args[1], values[1])
+    if denied.error != "unauthenticated" { return 16 }
+    0
+}

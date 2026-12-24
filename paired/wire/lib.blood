@@ -5,7 +5,8 @@ pub extern service Platform {
     fn dial(host: [u8], port: u16, pin: [u8]) -> i64 = "bw_open"
     fn finish(id: i64) = "bw_close"
     fn proof(id: i64, code: [u8], mut out: [u8], expected: [u8]) -> i32 = "bw_proof"
-    fn receive(id: i64, mut data: [u8], timeout: i32) -> i32 = "bw_read"
+    fn now() -> i64 = "bw_now"
+    fn receive(id: i64, mut data: [u8], end: i64) -> i32 = "bw_read"
     fn send(id: i64, data: [u8]) -> i32 = "bw_write"
     fn load(key: [u8], mut data: [u8]) -> i32 = "bw_load"
     fn save(key: [u8], data: [u8]) -> i32 = "bw_save"
@@ -87,11 +88,11 @@ pub fn Session.write(mut s: Session, data: [u8]) -> bool needs { Platform } {
     true
 }
 
-priv fn exact(mut s: Session, size: u64, idle: bool) -> std.bytes.Bytes needs { Platform } {
+priv fn exact(mut s: Session, size: u64, idle: bool, end: i64) -> std.bytes.Bytes needs { Platform } {
     let data = std.bytes.Bytes.zeroed(size).into_vec()
     let at: u64 = 0
     while at < size {
-        let n = Platform.receive(s.id, mut data[at..size], if idle && at == 0 { 250 } else { 10000 })
+        let n = Platform.receive(s.id, mut data[at..size], if idle && at == 0 { Platform.now() + 250 } else { end })
         if n <= 0 {
             if n < 0 || !idle || at > 0 { stop(mut s, "closed") }
             return std.bytes.Bytes.new()
@@ -102,14 +103,15 @@ priv fn exact(mut s: Session, size: u64, idle: bool) -> std.bytes.Bytes needs { 
 }
 
 priv fn packet(mut s: Session, idle: bool) -> std.bytes.Bytes needs { Platform } {
-    let header = exact(mut s, 4, idle)
+    let end = Platform.now() + 10000
+    let header = exact(mut s, 4, idle, end)
     if header.is_empty() { return header }
     let size = std.bytes.load_u32_be(header.view_of(), 0).to_u64()
     if size == 0 || size > botlib.LIMIT || (!idle && size > 65536) {
         stop(mut s, "malformed")
         return std.bytes.Bytes.new()
     }
-    let data = exact(mut s, size, false)
+    let data = exact(mut s, size, false, end)
     if data.is_empty() { return data }
     header.push_bytes(data.view_of())
     header

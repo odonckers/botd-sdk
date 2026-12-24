@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp -R probe wire workspace.blood package.lock loop.py live.py ../testing/claude "$work/"
+cd "$work"
+if [ "$(uname)" = Darwin ]; then
+  service="sh.botd.mac.test.$(uuidgen)"
+  sed -i '' "s/sh.botd.mac/$service/g" wire/store.c
+  grep -Fq "CFSTR(\"$service\")" wire/store.c
+  export TEST_SERVICE="$service"
+else
+  cp probe/memory.c wire/store.c
+fi
+printf "namespace pairprobe\n\npriv fn disposable() -> bool { true }\n" > probe/guard.blood
+blood pkg fetch
+blood check
+blood test --engine vm
+blood test --engine native
+blood build pairprobe.main --release -o ./probe-bin
+python3 loop.py ./probe-bin
+if [ -n "${BOTD_BIN:-}" ]; then
+  python3 live.py ./probe-bin
+fi

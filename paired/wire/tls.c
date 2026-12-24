@@ -1,4 +1,3 @@
-#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -6,10 +5,9 @@
 #include <openssl/hmac.h>
 #include <openssl/ssl.h>
 #include <poll.h>
-#include <pthread.h>
-#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -98,11 +96,12 @@ static int dial(const char *host, uint16_t port, int64_t end) {
 static _Thread_local int mismatch;
 
 int64_t bw_open(const char *host, size_t n, uint16_t port, const char *hex, size_t len) {
-  char name[254];
+  char name[254], fingerprint[65] = {0};
   size_t used;
   if (current || !port || !n || n >= sizeof name || memchr(host, 0, n) ||
-      len != 64 || !OPENSSL_hexstr2buf_ex(pin, sizeof pin, &used,
-      (const char *)memcpy((char[65]){0}, hex, 64), 0) || used != 32) return -1;
+      len != 64) return -1;
+  memcpy(fingerprint, hex, len);
+  if (!OPENSSL_hexstr2buf_ex(pin, sizeof pin, &used, fingerprint, 0) || used != 32) return -1;
   memcpy(name, host, n);
   name[n] = 0;
   int64_t end = now_ms() + 10000;
@@ -145,9 +144,13 @@ int bw_proof(int64_t id, const unsigned char *code, size_t n, char *out, size_t 
   return !len || CRYPTO_memcmp(out, expected, 64) == 0;
 }
 
-int bw_read(int64_t id, unsigned char *out, size_t len, int timeout) {
+int64_t bw_now(void) {
+  return now_ms();
+}
+
+int bw_read(int64_t id, unsigned char *out, size_t len, int64_t end) {
   if (!current || id != current || !len || len > 16777216) return -1;
-  int64_t end = now_ms() + timeout;
+  if (now_ms() >= end) return 0;
   for (;;) {
     ERR_clear_error();
     int n = SSL_read(link_ssl, out, (int)len);

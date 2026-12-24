@@ -1,5 +1,6 @@
 #include <stddef.h>
 #ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 
 static CFMutableDictionaryRef query(const char *key, size_t n) {
@@ -40,6 +41,7 @@ int bw_load(const char *key, size_t n, unsigned char *out, size_t capacity) {
 }
 
 int bw_save(const char *key, size_t n, const unsigned char *data, size_t len) {
+  if (n != 101) return 0;
   CFMutableDictionaryRef q = query(key, n);
   if (!q) return 0;
   CFDataRef value = CFDataCreate(NULL, data, len);

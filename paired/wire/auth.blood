@@ -53,7 +53,7 @@ priv fn greet(mut s: Session, auth: str) -> std.json.Value needs { Platform } {
 }
 
 priv fn authenticate(r: Record) -> Session needs { Platform } {
-    if !r.token.starts_with("bdt_") || !hex(r.token, 4) || !label(r.device) || r.device == "local"
+    if !endpoint(r.host) || r.port == 0 || !r.token.starts_with("bdt_") || !hex(r.token, 4) || !label(r.device) || r.device == "local"
         || !valid(r.address, r.server) || !role_ok(r.role) || !uuid(r.log_id) {
         return Session { error: "malformed" }
     }
@@ -62,7 +62,7 @@ priv fn authenticate(r: Record) -> Session needs { Platform } {
     let token = r.token
     let hello = greet(mut s, "\"token\":\"$token\"")
     if !s.error.is_empty() { return s }
-    if s.server != r.server || s.log_id != r.log_id || s.role != r.role || !botlib.field(hello, "paired").is_null() {
+    if s.server != r.server || (s.role != "guest" && s.log_id != r.log_id) || s.role != r.role || !botlib.field(hello, "paired").is_null() {
         stop(mut s, "identity_changed")
         return s
     }
@@ -106,7 +106,7 @@ pub fn pair(host: str, port: u16, pin: str, code: str, name: str, address: str, 
     let normalized = normalize(code)
     let parts = address.split("@")
     if !hex(pin, 0) || !uuid(bot) || parts.len() != 2 || !valid(address, parts[1])
-        || normalized.is_empty() || name.len() > 128 || host.is_empty() || host.len() > 253 || port == 0 {
+        || normalized.is_empty() || name.len() > 128 || !endpoint(host) || port == 0 {
         return Session { error: "invalid_invitation" }
     }
     let key = bytes("$pin/$bot")
@@ -143,4 +143,39 @@ pub fn pair(host: str, port: u16, pin: str, code: str, name: str, address: str, 
         stop(mut live, "keychain")
     }
     live
+}
+
+/// Existing Oxi contact binding from the user's explicit selection.
+pub struct Binding {
+    pub fingerprint: str,
+    pub log_id: str,
+    pub device: str,
+    pub address: str,
+    pub bot: str,
+}
+
+@derive(std.Json)
+priv struct Preferred {
+    host: str, port: u16, fingerprint: str, token: str, device: str, server: str, role: str,
+}
+
+/// Read the existing Mac account only for an explicitly bound contact. Never creates or changes it.
+pub fn connect_preferred(binding: Binding) -> Session needs { Platform } {
+    if !hex(binding.fingerprint, 0) || !uuid(binding.log_id) || !uuid(binding.bot) || !label(binding.device) {
+        return Session { error: "invalid_identity" }
+    }
+    let data = std.bytes.Bytes.zeroed(4096).into_vec()
+    let n = Platform.load(bytes("preferred-server").view_of(), mut data)
+    if n == 0 { return Session { error: "missing_account" } }
+    if n < 0 { return Session { error: "keychain" } }
+    let p = std.json.decode_bytes<Preferred>(data[0..n.to_u64()]) ?? return Session { error: "malformed" }
+    if p.fingerprint != binding.fingerprint || p.device != binding.device || p.role == "guest"
+        || !valid(binding.address, p.server) {
+        return Session { error: "identity_changed" }
+    }
+    authenticate(Record {
+        host: p.host.clone(), port: p.port, fingerprint: p.fingerprint.clone(), token: p.token.clone(),
+        device: p.device.clone(), server: p.server.clone(), role: p.role.clone(),
+        log_id: binding.log_id.clone(), bot: binding.bot.clone(), address: binding.address.clone(),
+    })
 }
