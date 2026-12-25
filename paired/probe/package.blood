@@ -1,0 +1,5 @@
+Package {
+    name: "pairprobe"
+    entry: "pairprobe.main"
+    deps: [Dep { name: "paired", source: .Path { path: "../wire" }, allow_ffi: true }]
+}

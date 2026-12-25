@@ -1,0 +1,28 @@
+namespace paired
+
+test "Wire proof input accepts Crockford aliases and refuses invalid lengths and alphabet" {
+    assert normalize("7kq2-M9XD-4TRB-HCoW") == "7KQ2M9XD4TRBHC0W"
+    assert normalize("7kq2-M9XD-4TRB-HCUW").is_empty()
+    assert normalize("7kq2-M9XD-4TRB-HC").is_empty()
+}
+
+test "identity is qualified and canonical" {
+    assert valid("chief@nas", "nas")
+    assert !valid("chief@nas", "other")
+    assert !valid("chief@@nas", "nas")
+    assert !uuid("00000000-0000-0000-0000-000000000000")
+    assert !hex("123", 0)
+}
+
+test "a code or a display name never supplies missing trust" {
+    let pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let uri = "botd-pair://[::1]:7443?code=7KQ2%2DM9XD-4TRB-HC0W&name=nas"
+    assert matches(uri, pin)
+    assert matches("$uri&fp=$pin", pin)
+    assert !matches("$uri&fp=$pin", "")
+    assert !matches("$uri&fp=$pin&fp=$pin", pin)
+    assert !matches("$uri&fp=1234", pin)
+    assert !matches("$uri&code=7KQ2-M9XD-4TRB-HC0W", pin)
+    assert !matches("botd-pair://user@nas:7443?code=7KQ2-M9XD-4TRB-HC0W", pin)
+    assert !matches("botd-pair://nas:0?code=7KQ2-M9XD-4TRB-HC0W", pin)
+}

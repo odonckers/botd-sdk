@@ -1,0 +1,9 @@
+Package {
+    name: "paired"
+    deps: [Dep { name: "botlib", source: .Git { url: "https://github.com/odonckers/botlib.git", rev: "e0d8d8696dcbc7fa071cea71ce22c226e2f913d5", path: "blood" } }]
+    ffi: Ffi {
+        symbols: ["bw_*"]
+        common: Link { c_sources: ["tls.c", "store.c"], libs: ["ssl", "crypto"] }
+        macos: Link { frameworks: ["Security", "CoreFoundation"] }
+    }
+}

@@ -1,0 +1,66 @@
+namespace paired
+
+priv struct Invite {
+    host: str,
+    port: u16,
+    code: str,
+}
+
+priv fn endpoint(host: str) -> bool {
+    if host.is_empty() || host.len() > 253 { return false }
+    if host.contains(":") {
+        let _ = std.sys.Ipv6Addr.parse(host) ?? return false
+        return true
+    }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) && !(b >= 48 && b <= 57)
+            && b != 45 && b != 46 && b != 95 { return false }
+    }
+    true
+}
+
+priv fn invite(uri: str, pin: str) -> Option<Invite> {
+    if !hex(pin, 0) || uri.len() > 4096 { return .None }
+    let rest = std.text.strip_prefix(uri.trim(), "botd-pair://") ?? return .None
+    let parts = rest.split("?")
+    if parts.len() != 2 { return .None }
+    let addr = std.text.rsplit_once(parts[0], ":") ?? return .None
+    let host = addr.before.clone()
+    if host.starts_with("[") {
+        host = std.text.strip_prefix(host, "[") ?? return .None
+        host = std.text.strip_suffix(host, "]") ?? return .None
+        if !host.contains(":") { return .None }
+    } else if host.contains(":") { return .None }
+    let port = std.num.parse_u16(addr.after) ?? 0
+    if port == 0 || !endpoint(host) { return .None }
+    let code = ""
+    let seen_pin = false
+    let seen_name = false
+    for part in parts[1].split("&") {
+        let kv = part.split("=")
+        if kv.len() != 2 { return .None }
+        let value = std.text.from_utf8(std.enc.percent_decode_bytes(bytes(kv[1]).view_of()) ?? return .None) ?? return .None
+        if kv[0] == "fp" && !seen_pin && value == pin {
+            seen_pin = true
+        } else if kv[0] == "code" && code.is_empty() {
+            code = normalize(value)
+            if code.is_empty() { return .None }
+        } else if kv[0] == "name" && !seen_name {
+            seen_name = true
+        } else { return .None }
+    }
+    if code.is_empty() { return .None }
+    .Some(Invite { host: host, port: port, code: code })
+}
+
+/// Check the invitation against an independently trusted certificate before any network I/O.
+pub fn matches(uri: str, pin: str) -> bool {
+    invite(uri, pin) is .Some(_)
+}
+
+/// Pair from a Wire URI. The optional display name has no authority.
+pub fn pair_uri(uri: str, pin: str, name: str, address: str, bot: str) -> Session needs { Platform } {
+    let .Some(i) = invite(uri, pin) else { return Session { error: "invalid_invitation" } }
+    pair(i.host, i.port, pin, i.code, name, address, bot)
+}
