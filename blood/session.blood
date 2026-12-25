@@ -163,6 +163,7 @@ pub fn Client.feed(mut c: Client, chunk: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     if c.closed { return out }
     let frames = c.reader.read(chunk)
+    c.received += frames.len()
     for f in frames {
         if !c.closed { apply(mut c, f, mut out) }
     }

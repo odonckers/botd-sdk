@@ -1,0 +1,159 @@
+namespace botlib.local
+
+/// A route, one selection and the first authenticated daemon identity.
+/// Reuse on reconnect so uncertain commands and the binding survive EOF.
+pub linear struct Session {
+    pub client: botlib.client.Client,
+    priv path: str,
+    priv link: Option<Link> = .None,
+    priv bound: botlib.client.Host = botlib.client.Host {},
+    priv written: u64 = 0,
+    priv sent: u64 = 0,
+    priv heard: u64 = 0,
+}
+
+/// One poll processes at most one read. Inspect the client after Progress.
+@derive(Copy) pub enum Poll {
+    Progress,
+    Idle,
+    Closed,
+}
+
+/// Start disconnected with a fresh thread or standing selection.
+pub fn session(path: str, move client: botlib.client.Client) -> Session {
+    Session { path: path.clone(), client: move client }
+}
+
+priv fn release(move current: Option<Link>) needs { std.os.Libc } {
+    if move current is .Some(link) { Link.close(move link) }
+}
+
+/// Drop outstanding reads and invalidate actions. Retain the binding and unknown ID.
+pub fn Session.disconnect(mut s: Session) needs { std.os.Libc } {
+    release(std.mem.replace(mut s.link, .None))
+    s.written = 0
+    if !s.client.closed { s.client.lost() }
+}
+
+/// End the selection. Reconcile any unknown command before discarding the session.
+pub fn Session.close(move s: Session) needs { std.os.Libc } {
+    let Session { link, .. } = move s
+    release(move link)
+}
+
+/// Submit nonempty output from this session's client exactly once.
+pub fn Session.write(mut s: Session, bytes: [u8], timeout_ms: u64) -> bool needs { std.os.Libc } {
+    if bytes.is_empty() || !s.client.live { return false }
+    if s.client.request_id() <= s.written { return false }
+    s.written = s.client.request_id()
+    transmit(mut s, bytes, timeout_ms)
+}
+
+priv fn transmit(mut s: Session, bytes: [u8], timeout_ms: u64) -> bool needs { std.os.Libc } {
+    if std.mem.replace(mut s.link, .None) is .Some(link) {
+        if link.write(bytes, timeout_ms) {
+            release(std.mem.replace(mut s.link, .Some(move link)))
+            s.sent = std.perf.now_ns()
+            return true
+        }
+        Link.close(move link)
+    }
+    s.disconnect()
+    false
+}
+
+/// Explicit reconnect. Always starts with hello and a fresh subscription.
+pub fn Session.connect(mut s: Session) -> bool needs { std.os.Libc } {
+    s.disconnect()
+    let .Some(link) = open(s.path) else { return false }
+    release(std.mem.replace(mut s.link, .Some(move link)))
+    let hello = s.client.start()
+    s.heard = std.perf.now_ns()
+    transmit(mut s, hello.view_of(), 1000)
+}
+
+priv fn accepts(bound: botlib.client.Host, host: botlib.client.Host) -> bool {
+    host.role == "operator" && host.heartbeat_ms > 0 &&
+        (bound.server.is_empty() || (bound.server == host.server && bound.log_id == host.log_id && bound.role == host.role))
+}
+
+priv fn remaining(start: u64, now: u64, ms: u64) -> u64 {
+    let elapsed = (now - start) / 1000000
+    if elapsed >= ms { 0 } else { ms - elapsed }
+}
+
+priv fn receive(mut s: Session, timeout_ms: u64) -> Read needs { std.os.Libc } {
+    if std.mem.replace(mut s.link, .None) is .Some(link) {
+        let result = link.read(timeout_ms)
+        release(std.mem.replace(mut s.link, .Some(move link)))
+        return result
+    }
+    .Error
+}
+
+/// Wait for input, a heartbeat or the caller's deadline. Responses get a separate
+/// bounded write budget. Only complete frames extend the silence deadline.
+pub fn Session.poll(mut s: Session, timeout_ms: u64) -> Poll needs { std.os.Libc } {
+    if s.client.closed { s.disconnect(); return .Closed }
+    let now = std.perf.now_ns()
+    let beat = s.client.host.heartbeat_ms
+    let quiet = remaining(s.heard, now, if beat == 0 { 5000 } else { 3 * std.num.min(beat, std.u64.MAX / 3) })
+    if quiet == 0 {
+        s.disconnect()
+        s.client.error = "timeout"
+        return .Closed
+    }
+    let wait_ms = std.num.min(timeout_ms, quiet)
+    if beat > 0 {
+        let due = remaining(s.sent, now, beat)
+        if due == 0 {
+            if !transmit(mut s, botlib.heartbeat().view_of(), 1000) { return .Closed }
+            wait_ms = 0
+        }
+        wait_ms = std.num.min(wait_ms, due)
+    }
+    match receive(mut s, wait_ms) {
+        .Timeout => .Idle,
+        .Data(bytes) => {
+            let before = s.client.received
+            let out = s.client.feed(bytes.view_of())
+            if !out.is_empty() { s.written = s.client.request_id() }
+            if s.client.closed { s.disconnect(); return .Closed }
+            if s.client.received != before {
+                s.heard = std.perf.now_ns()
+                if !accepts(s.bound, s.client.host) {
+                    s.disconnect()
+                    s.client.error = "identity_changed"
+                    return .Closed
+                }
+                if s.bound.server.is_empty() { s.bound = s.client.host.clone() }
+            }
+            if !out.is_empty() && !transmit(mut s, out.view_of(), 1000) { return .Closed }
+            .Progress
+        },
+        .Eof | .Error => { s.disconnect(); .Closed },
+    }
+}
+
+test "only a matching operator can resume a local selection" {
+    let host = botlib.client.Host { server: "one", log_id: "log", role: "operator", heartbeat_ms: 100 }
+    assert accepts(botlib.client.Host {}, host)
+    let next = host.clone()
+    next.heartbeat_ms = 200
+    assert accepts(host, next)
+    next.role = "guest"
+    assert !accepts(botlib.client.Host {}, next)
+    next.role = "operator"
+    next.log_id = "new"
+    assert !accepts(host, next)
+    next.log_id = "log"
+    next.server = "two"
+    assert !accepts(host, next)
+}
+
+test "silence and send budgets expire independently at the boundary" {
+    assert remaining(0, 99999999, 100) == 1
+    assert remaining(0, 100000000, 100) == 0
+    assert remaining(0, 100000000, 300) == 200
+    assert remaining(0, 300000001, 300) == 0
+}

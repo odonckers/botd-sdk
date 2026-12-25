@@ -9,6 +9,7 @@ The public SDK, shared client and SSH opener are opt-in source previews. Use Blo
 | Task | Start here |
 | --- | --- |
 | Read and write Wire frames | The [Blood SDK](./blood) provides `botlib.Reader`, `botlib.hello()` and thread requests. It implements a subset of Wire v1. |
+| Connect locally | [Open a Unix socket](./blood#local-socket-on-linux-and-macos) and follow one selection across reconnects. |
 | Follow a thread | The [shared client](./blood#shared-thread-client) tracks streaming text, turns and pending decisions. It requests a fresh snapshot after a thread gap or reconnect. |
 | Reach another machine | [Build `botlib-route`](./route) on macOS or Linux. It opens one configured SSH bridge with strict host key checking. |
 

@@ -221,8 +221,11 @@ jobs:
       - run: python3 testing/blood/schema.py --check
       - run: blood check
       - run: blood test --engine vm
+      - run: blood test --engine native
       - run: blood lint
       - run: blood build probe.main --dev -o ./wire-probe
+      - run: python3 testing/blood/local.py ./wire-probe
+      - run: PYTHONPATH=python/src python3 testing/blood/direct.py ./wire-probe
       - run: PYTHONPATH=python/src python3 testing/blood/replay.py ./wire-probe
       - uses: actions/download-artifact@v8
         with:
@@ -236,4 +239,5 @@ jobs:
           chmod +x "$BOTD_BIN"
           pip install uv==0.14.0
           uv sync --locked
+          PYTHONPATH=. uv run --locked python ../testing/blood/direct_live.py ../wire-probe
           PYTHONPATH=. uv run --locked python ../testing/blood/live.py ../wire-probe

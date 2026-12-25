@@ -1,6 +1,6 @@
 namespace botlib.client
 
-/// Route-local selection. The authenticated bridge supplies trust, never the alias.
+/// Route-local selection. The authenticated transport supplies trust, never the alias.
 pub struct Target {
     pub route: str,
     pub name: str,

@@ -1,0 +1,58 @@
+namespace probe
+
+priv fn peer_control() needs { std.os.Libc } {
+    let .Some(uid) = std.os.current_euid() else { assert false; return }
+    let .Ok((a, b)) = try std.os.unix_pair() else { assert false; return }
+    if botlib.local.verified(a, uid ^ 1) { std.os.send_all(a, botlib.hello().view_of()) ?? () }
+    std.os.close(move a) ?? ()
+    let buf = std.bytes.Bytes.zeroed(1)
+    let got = std.os.recv(b, mut buf.slice_mut(0, 1)) ?? 2
+    std.os.close(move b) ?? ()
+    assert got == 0
+}
+
+pub fn socket_main() -> u8 needs { std.sys.Env, std.os.Libc } {
+    peer_control()
+    let args = std.os.args()
+    if args[2] == "invalid" {
+        if botlib.local.open(args[1]) is .Some(unexpected) {
+            botlib.local.Link.close(move unexpected)
+            return 1
+        }
+        return 0
+    }
+    let .Some(link) = botlib.local.open(args[1]) else { return 2 }
+    defer botlib.local.Link.close(move link)
+    if args[2] == "stall" {
+        let big = std.bytes.Bytes.zeroed(botlib.LIMIT)
+        assert !link.write(big.view_of(), 50)
+        assert !link.write(botlib.hello().view_of(), 50)
+        return 0
+    }
+    assert link.write(botlib.hello().view_of(), 500)
+    assert link.read(20) is .Timeout
+    assert link.read(2000) is .Data(_)
+    assert link.read(2000) is .Eof
+    assert link.read(0) is .Error
+    0
+}
+
+pub fn local_step(mut s: botlib.local.Session, v: std.json.Value) -> std.bytes.Bytes needs { std.os.Libc } {
+    let op = botlib.text(v, "op")
+    if op == "open" {
+        assert s.connect()
+        assert !s.write(botlib.hello().view_of(), 100)
+    } else if op == "lost" {
+        s.disconnect()
+    } else if op == "poll" {
+        let _ = s.poll(100)
+    } else {
+        let out = step(mut s.client, v)
+        if !out.is_empty() {
+            assert s.write(out.view_of(), 1000)
+            assert !s.write(out.view_of(), 1000)
+        }
+        return move out
+    }
+    std.bytes.Bytes.new()
+}
