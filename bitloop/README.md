@@ -1,15 +1,19 @@
 # Bitloop for Swift
 
-Bitloop is botd's agent loop as a library. It sends a conversation to a model provider with your key, streams the reply, runs the tools the model calls, and asks again until the model is done. botd runs it as its own harness. This folder lets an iPhone or Mac app link it, so the app can chat with Mistral, Fireworks AI or any OpenAI-compatible server directly, with no daemon in between.
+Run `cargo test --locked` in `bitloop/` to check a tool call and cancellation against a local fake provider. The tests need no model account.
+
+Use the Swift `Bitloop` product to run a conversation directly against a model provider. To follow sessions managed by botd over Wire, use [BotdClient](../swift/) instead.
 
 The [Bitloop repository](https://github.com/odonckers/bitloop) publishes the [`botd-loop` crate](https://crates.io/crates/botd-loop). This folder holds its bindings.
 
-- `bitloop-ffi`, a Rust crate that wraps the loop for other languages with [UniFFI](https://github.com/mozilla/uniffi-rs). The [manifest](./Cargo.toml) pins the same `botd-loop` version as botd and imports it as `bitloop`.
+- `bitloop-ffi`, a Rust crate that wraps the loop for other languages with [UniFFI](https://github.com/mozilla/uniffi-rs). The [manifest](./Cargo.toml) pins `botd-loop` and imports it as `bitloop`.
 - The Swift package `Bitloop`, whose `Package.swift` is at the repository's root because SwiftPM needs it there. Its sources are in `swift/`.
 
 The bindings reach only the provider's `base_url`. They read no botd file, run no command, and offer the model no tool but the ones your app hands them. There are no workspace tools, such as `bash` or file edits: a phone has no workspace.
 
 ## Swift
+
+[Build the framework](#build) first. In an async throwing function, supply the app’s documents directory and provider key. Sending a turn contacts that provider.
 
 ```swift
 import Bitloop
@@ -27,7 +31,7 @@ for try await event in agent.send("What does EADDRINUSE mean?") {
 ```
 
 - `Provider(api:baseUrl:key:)` names a provider: `.mistral` or `.openai`, its address, and its key. `Provider.mistral(key:)` and `Provider.openai(baseURL:key:)` are shorthands. Keep the key in the Keychain and pass it in. Bitloop never stores it or prints it. `models()` lists the provider's models.
-- `Agent` holds one chat. Its conversation is a JSONL file at the path you choose: Bitloop starts it when the file is missing, and carries it on when it exists. The format is botd's [conversation file](https://github.com/odonckers/botd/blob/main/docs/specs/conversation.md).
+- `Agent` holds one chat. Its conversation is a JSONL file at the path you choose: Bitloop starts it when the file is missing, and carries it on when it exists. The format is botd's [conversation file](https://botd.sh/specs/conversation/).
 - `agent.send(_:)` runs one turn and streams its `Event`s: `.text` and `.reasoning` pieces as they arrive, `.usage` token counts, and `.reply` once a model call's whole reply is saved. It throws a `BitloopError` when the turn fails. One turn runs at a time.
 - `agent.cancel()` stops the running turn, and so does leaving the loop early. The conversation stays valid for the next turn.
 - `agent.setModel(model:)` changes the model, from the next model call.
@@ -52,9 +56,8 @@ With no handler, the model is offered no tools. A call to a tool the handler doe
 
 ## Build
 
-The Rust crate builds and tests anywhere, in this folder:
+For development in this folder, use the locked dependencies.
 
-- `cargo test`: the agent against a local fake OpenAI-compatible server, with a tool call and a cancel.
 - `cargo fmt --check`, `cargo clippy --all-targets --features bindgen -- -D warnings`.
 - `scripts/swift-bindings.sh`: generates the Swift bindings into `build/swift`, on Linux or macOS.
 
@@ -65,18 +68,8 @@ bitloop/scripts/build-xcframework.sh
 swift test
 ```
 
-The script builds the library for iPhone, the iOS simulator and macOS, all on Apple silicon, generates the bindings, and writes `bitloop/build/BitloopFFI.xcframework` and `bitloop/swift/Sources/Bitloop/Generated/Bitloop.swift`. Git ignores both. To use the package from an app before it is released, add the local checkout as a package in Xcode after running the script.
+The script builds the library for iPhone, the iOS simulator and macOS, all on Apple silicon, generates the bindings, and writes `bitloop/build/BitloopFFI.xcframework` and `bitloop/swift/Sources/Bitloop/Generated/Bitloop.swift`. Git ignores both. To use the package from an app from source, add the local checkout as a package in Xcode after running the script.
 
 ## Releases
 
-Nothing is released yet. A release will build the XCFramework on macOS, zip it, and attach it to the GitHub release. At the release's tag, `Package.swift` will name it by url and checksum in place of the local path:
-
-```swift
-.binaryTarget(
-    name: "BitloopFFI",
-    url: "https://github.com/odonckers/botlib/releases/download/vX.Y.Z/BitloopFFI.xcframework.zip",
-    checksum: "<swift package compute-checksum BitloopFFI.xcframework.zip>"
-),
-```
-
-The same tag will hold the generated `Bitloop.swift`, so an app that adds the package by its git url builds without running anything.
+Use the local source build. The [package manifest](../Package.swift) exposes `Bitloop` only when the XCFramework exists.
