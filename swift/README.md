@@ -32,14 +32,26 @@ guard let server = await client.hello?.server,
       case .available(let rows) = try await client.contactDirectory(address: "chief@" + server),
       let chief = rows.first else { return }
 let view = try await client.subscribeContact(chief)
+defer { view.close() }
 _ = try await view.until { _, state in state.sync == .live }
 let thread = try await client.contactThread(chief)
 let sent = try await client.sendMessage("What does EADDRINUSE mean?", to: thread)
 for await state in view.updates {
+    if state.sync == .failed {
+        throw BotdError(.closed, state.error ?? "Thread subscription failed")
+    }
     guard state.sync == .live, let value = state.value else { continue }
     print(value.streaming.filter { $0.turn == sent.turn }.map(\.text).joined())
     if case .settled = value.stream.thread?.turns.first(where: { $0.id == sent.turn })?.state { break }
 }
+```
+
+`until` throws if the subscription fails. In `updates`, handle `.failed` before reading the value. A refusal clears the value and cursor, so waiting for another live update can leave the loop stuck. Skip `.stale` and `.syncing` while the client reconnects.
+
+To check a refusal after reconnect, run this from the repository root. The fake server revokes access. The test passes when the view reports `.failed` with `Access revoked` and clears both fields.
+
+```sh
+env -u BOTD_BIN swift test --filter ReconnectTests.testRefusedSubscriptionClearsTheValueAndCursor
 ```
 
 - **Pairing** with a fingerprint in the URI checks the server's certificate against that fingerprint before it sends anything, proves the device knows the code without sending it, and checks that the server knew the code too. Every later connection accepts only the pinned certificate.
