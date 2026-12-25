@@ -19,21 +19,41 @@ priv fn exercise(args: Vec<str>) -> u8 needs { paired.Platform, std.sys.Stdio } 
     }
     let uri = "botd-pair://127.0.0.1:$port?code=7kq2-M9XD-4TRB-HCoW&fp=$pin"
     let first = paired.pair_uri(uri, pin, "desk", "chief@nas", bot)
-    if !first.error.is_empty() {
-        if first.error == args[2] { return 0 }
+    let mode = args[2]
+    let failure = ""
+    if mode == "certificate_changed" || mode == "invalid_code" || mode == "invalid_proof" {
+        failure = mode.clone()
+    }
+    if mode == "wrong_id" || mode == "wrong_error" || mode == "early_beat" { failure = "malformed" }
+    if mode == "contact_refused" { failure = "forbidden" }
+    if mode == "beats_only" { failure = "closed" }
+    if first.error != failure {
+        std.sys.Stdio.eprintln(first.error)
         return 1
+    }
+    if !failure.is_empty() {
+        if paired.connect(pin, bot).error != "missing_account" { return 19 }
+        return 0
     }
     let expected = if args[2] == "guest" { "guest" } else { "observer" }
     if first.device != "desk-2" || first.role != expected { return 2 }
     first.close()
+    std.sys.Stdio.eprintln("duplicate lookup")
     let again = paired.pair("127.0.0.1", port, args[1], "7kq2-M9XD-4TRB-HCoW", "desk", "chief@nas", bot)
-    if again.error != "account_exists" { return 6 }
+    if again.error != "account_exists" {
+        std.sys.Stdio.eprintln(again.error)
+        return 6
+    }
+    std.sys.Stdio.eprintln("restore")
     let second = paired.connect(args[1], bot)
     let outcome = args[2].clone()
     if outcome == "changed_on_restore" { outcome = "certificate_changed" }
     if outcome == "role_changed" { outcome = "identity_changed" }
     if outcome == "guest" { outcome = "" }
-    if second.error != outcome { return 3 }
+    if second.error != outcome {
+        std.sys.Stdio.eprintln(second.error)
+        return 3
+    }
     if !second.error.is_empty() { return 0 }
     let ping = std.bytes.Bytes.new()
     ping.push_u32_be(20)

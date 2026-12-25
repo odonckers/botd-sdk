@@ -102,8 +102,7 @@ priv fn exact(mut s: Session, size: u64, idle: bool, end: i64) -> std.bytes.Byte
     std.bytes.Bytes.from_vec(data)
 }
 
-priv fn packet(mut s: Session, idle: bool) -> std.bytes.Bytes needs { Platform } {
-    let end = Platform.now() + 10000
+priv fn packet(mut s: Session, idle: bool, end: i64) -> std.bytes.Bytes needs { Platform } {
     let header = exact(mut s, 4, idle, end)
     if header.is_empty() { return header }
     let size = std.bytes.load_u32_be(header.view_of(), 0).to_u64()
@@ -125,18 +124,17 @@ priv fn decode(mut s: Session, frame: std.bytes.Bytes) -> std.json.Value needs {
         stop(mut s, "malformed")
         return .Null
     }
-    let value = frames[0].value.clone()
-    if frames[0].kind == "error" && botlib.text(value, "code") == "unauthenticated" {
-        stop(mut s, "unauthenticated")
-    }
-    value
+    frames[0].value.clone()
 }
 
 /// One framed message. Empty with no error means idle.
 pub fn Session.read(mut s: Session) -> std.bytes.Bytes needs { Platform } {
     if s.id == 0 { return std.bytes.Bytes.new() }
-    let frame = packet(mut s, true)
-    let _ = decode(mut s, frame)
+    let frame = packet(mut s, true, Platform.now() + 10000)
+    let value = decode(mut s, frame)
+    if botlib.text(value, "type") == "error" && botlib.text(value, "code") == "unauthenticated" {
+        stop(mut s, "unauthenticated")
+    }
     if !s.error.is_empty() { return std.bytes.Bytes.new() }
     frame
 }

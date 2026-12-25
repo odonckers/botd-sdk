@@ -22,15 +22,24 @@ priv fn dial(host: str, port: u16, pin: str) -> Session needs { Platform } {
     Session { id: id }
 }
 
-priv fn exchange(mut s: Session, request: str) -> std.json.Value needs { Platform } {
+priv fn exchange(mut s: Session, request: str, contact: bool) -> std.json.Value needs { Platform } {
     let wire = botlib.frame(request)
     if !s.write(wire.view_of()) { return .Null }
-    let reply = packet(mut s, false)
-    let v = decode(mut s, reply)
-    if !s.error.is_empty() { return .Null }
+    let end = Platform.now() + 10000
+    let v = std.json.Value.Null
+    while true {
+        let reply = packet(mut s, false, end)
+        v = decode(mut s, reply)
+        if !s.error.is_empty() { return .Null }
+        if !contact || botlib.text(v, "type") != "heartbeat" { break }
+    }
+    if contact && (botlib.field(v, "id").as_u64() ?? 0) != 1 {
+        stop(mut s, "malformed")
+        return .Null
+    }
     if botlib.text(v, "type") == "error" {
         let code = botlib.text(v, "code")
-        if code == "invalid_code" || code == "version_mismatch" || code == "forbidden" {
+        if code == "unauthenticated" || code == "invalid_code" || code == "version_mismatch" || code == "forbidden" {
             stop(mut s, code)
         } else { stop(mut s, "refused") }
         return .Null
@@ -39,7 +48,7 @@ priv fn exchange(mut s: Session, request: str) -> std.json.Value needs { Platfor
 }
 
 priv fn greet(mut s: Session, auth: str) -> std.json.Value needs { Platform } {
-    let v = exchange(mut s, "{\"type\":\"hello\",\"protocol\":1,\"client\":\"botlib-blood\",$auth}")
+    let v = exchange(mut s, "{\"type\":\"hello\",\"protocol\":1,\"client\":\"botlib-blood\",$auth}", false)
     if !s.error.is_empty() { return .Null }
     s.server = botlib.text(v, "server")
     s.role = botlib.text(v, "role")
@@ -67,14 +76,14 @@ priv fn authenticate(r: Record) -> Session needs { Platform } {
         return s
     }
     let address = std.json.encode(r.address)
-    let v = exchange(mut s, "{\"type\":\"request\",\"id\":1,\"body\":{\"method\":\"resolve_contact\",\"address\":$address}}")
+    let v = exchange(mut s, "{\"type\":\"request\",\"id\":1,\"body\":{\"method\":\"resolve_contact\",\"address\":$address}}", true)
     if !s.error.is_empty() { return s }
     let body = botlib.field(v, "body")
     let entries = botlib.field(body, "entries")
     let row = entries.at(0) ?? .Null
     let name = botlib.text(row, "name")
     let server = s.server
-    if botlib.text(v, "type") != "response" || (botlib.field(v, "id").as_u64() ?? 0) != 1
+    if botlib.text(v, "type") != "response"
         || botlib.text(body, "kind") != "contacts" || !entries.is_array() {
         stop(mut s, "malformed")
     } else if entries.len() == 0 {

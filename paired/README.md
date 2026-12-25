@@ -38,7 +38,7 @@ Clear the live view and queued actions on every loss. Check `error` before doing
 
 ## Trust and persistence
 
-The [Wire TCP contract](https://github.com/odonckers/botd/blob/f0bc20bdfbe795d1fd988acab8b53ae98baa9f4c/docs/specs/wire/tcp.md) uses a pinned self-signed leaf. OpenSSL verifies the DER digest during the TLS 1.3 handshake. HMAC-SHA256 covers the side-specific label and the 32 certificate digest bytes. The client verifies the server proof, opens a second pinned connection with the issued token and requires exactly one matching directory entry before saving. Every restore rechecks the server, role, address, UUID and log. A guest gets an isolated new log each time. Discard prior guest state.
+The [Wire TCP contract](https://github.com/odonckers/botd/blob/f0bc20bdfbe795d1fd988acab8b53ae98baa9f4c/docs/specs/wire/tcp.md) uses a pinned self-signed leaf. OpenSSL verifies the DER digest during the TLS 1.3 handshake. HMAC-SHA256 covers the side-specific label and the 32 certificate digest bytes. The client verifies the server proof, opens a second pinned connection with the issued token and requires exactly one matching directory entry before saving. During contact resolution, heartbeats share the 10-second reply deadline. A response or refusal must match request ID 1. A wrong ID is `malformed`, and deadline expiry is `closed`. Every restore rechecks the server, role, address, UUID and log. A guest gets an isolated new log each time. Discard prior guest state.
 
 New generic passwords use service `sh.botd.mac`, account `<fingerprint>/<bot UUID>` and `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`. JSON fields are `host`, numeric `port`, `fingerprint`, `token`, `device`, `server`, `role`, `log_id`, `bot` and `address`. Only insertion is supported. A duplicate, including a concurrent insertion, cannot overwrite an account. This package has no replacement or deletion API. Linux production builds refuse storage.
 
@@ -49,11 +49,13 @@ From this directory on macOS with Clang 16+, Python 3.11+, Blood and Homebrew Op
 ```sh
 unset BOTD_BIN
 blood pkg fetch && blood check && blood lint
-sh verify.sh
+sh verify.sh --memory && sh verify.sh
 ```
 
 On macOS the harness discovers OpenSSL with `brew --prefix openssl@3`. Set `OPENSSL_PREFIX` to use a different installation. For a consumer build, run `python3 /path/to/paired/with_openssl.py blood build <entry> --release` from the consumer workspace. The helper wraps `BLOOD_CC` (default `clang`) for that command only. It passes explicit include and library paths because Blood can strip `CPATH` and `LIBRARY_PATH` from compiler subprocesses. Linux keeps its default search paths unless given a prefix.
 
-The harness builds a release probe in a disposable directory. On macOS the copy uses a unique test Keychain service and cleans up its exact synthetic accounts. On Linux the copy uses process memory. The production package has no test storage switch. The VM and native tests check validation. Native loopback tests check TLS, proof direction, identity, role, refusal, account preservation and framing.
+Both runs build a release probe in scratch and use synthetic TLS loopback fixtures. `--memory` replaces storage only in that copy. The default on macOS uses a new `sh.botd.mac.test.<UUID>` Keychain service and deletes only the fixture accounts. Linux always uses memory. Leave Keychain access controls unchanged.
+
+A timeout before restore TLS means the probe has yet to reconnect. Check the last stage (`pair or save`, `duplicate lookup` or `restore`). If only the Keychain run stalls, investigate storage access at that stage. An exited probe reports its status and known errors. The harness kills and reaps stalled probes before cleanup. If cleanup fails, inspect only the printed disposable service in Keychain Access.
 
 For the live check set `BOTD_BIN` to an absolute path to the combined botd executable built at [the schema pin](../protocol/SOURCE) or the TCP contract revision above. Put PostgreSQL 16+ tools on PATH and run `sh verify.sh` again. The script starts botd in a fresh home with a loopback listener and a local operator socket. It pairs an observer, restores it, revokes it locally and checks the next token hello. No model is invoked.
