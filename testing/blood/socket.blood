@@ -42,6 +42,13 @@ pub fn local_step(mut s: botlib.local.Session, v: std.json.Value) -> std.bytes.B
     if op == "open" {
         assert s.connect()
         assert !s.write(botlib.hello().view_of(), 100)
+    } else if op == "reopen" {
+        let epoch = botlib.field(v, "epoch").as_u64() ?? 0
+        if s.client.reopen(epoch, botlib.text(v, "thread")) is .Some(next) {
+            s.disconnect()
+            s.client = next
+            assert s.connect()
+        }
     } else if op == "lost" {
         s.disconnect()
     } else if op == "poll" {

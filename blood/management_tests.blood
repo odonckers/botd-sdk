@@ -9,7 +9,7 @@ priv fn managed(mut c: Client, role: str) -> std.bytes.Bytes {
     receive(mut c, "{\"type\":\"hello\",\"protocol\":1,\"server\":\"server\",\"role\":\"$role\",\"log_id\":\"$LOG\",\"heartbeat_ms\":5000}")
 }
 
-priv fn inventory(mut c: Client, rows: str) -> std.bytes.Bytes {
+priv fn bot_snapshot(mut c: Client, rows: str) -> std.bytes.Bytes {
     receive(mut c, "{\"type\":\"snapshot\",\"subscription\":1,\"sequence\":7,\"body\":{\"kind\":\"shell\",\"bots\":[$rows],\"tasks\":[],\"threads\":[],\"decisions\":[],\"projects\":[]}}")
 }
 
@@ -20,7 +20,7 @@ test "operator resolves an exact bot UUID and loses authority on removal" {
     let sent = reader.read(wire.view_of())
     assert botlib.text(botlib.field(sent[0].value, "body"), "method") == "subscribe_management"
     let row = "{\"id\":\"$BOT\",\"name\":\"chief\",\"standing_thread\":\"$THREAD\"}"
-    assert !inventory(mut c, row).is_empty()
+    assert !bot_snapshot(mut c, row).is_empty()
     assert !c.live
     let snap = "{\"type\":\"snapshot\",\"subscription\":2,\"sequence\":7,\"body\":{\"kind\":\"thread\",\"stream\":{\"id\":\"$THREAD\",\"version\":1,\"thread\":{\"id\":\"$THREAD\",\"role\":{\"type\":\"standing\",\"bot\":\"$BOT\"},\"items\":[],\"turns\":[{\"id\":\"u\",\"state\":{\"phase\":\"settled\",\"outcome\":{\"kind\":\"failed\"}}}],\"requests\":[{\"id\":\"r\",\"turn\":\"u\",\"details\":{\"kind\":\"approval\"},\"resolution\":{\"kind\":\"expired\"}}]}}}}"
     assert receive(mut c, snap).is_empty()
@@ -38,14 +38,14 @@ test "deny observer, missing, ambiguous, mismatched and rebound targets" {
     let c = resolve("nas", "chief")
     assert managed(mut c, "observer").is_empty() && c.closed
     assert !managed(mut c, "operator").is_empty()
-    assert inventory(mut c, "").is_empty() && c.closed
+    assert bot_snapshot(mut c, "").is_empty() && c.closed
     let row = "{\"id\":\"$BOT\",\"name\":\"chief\",\"standing_thread\":\"$THREAD\"}"
     assert !managed(mut c, "operator").is_empty()
-    assert inventory(mut c, "$row,$row").is_empty() && c.closed
+    assert bot_snapshot(mut c, "$row,$row").is_empty() && c.closed
     assert !managed(mut c, "operator").is_empty()
-    assert !inventory(mut c, row).is_empty()
+    assert !bot_snapshot(mut c, row).is_empty()
     let wrong = "{\"type\":\"snapshot\",\"subscription\":2,\"sequence\":7,\"body\":{\"kind\":\"thread\",\"stream\":{\"id\":\"$THREAD\",\"version\":1,\"thread\":{\"id\":\"$THREAD\",\"role\":{\"type\":\"standing\",\"bot\":\"$LOG\"},\"items\":[],\"turns\":[],\"requests\":[]}}}}"
     assert receive(mut c, wrong).is_empty() && c.closed
     assert !managed(mut c, "operator").is_empty()
-    assert inventory(mut c, row.replace(BOT, LOG)).is_empty() && c.closed
+    assert bot_snapshot(mut c, row.replace(BOT, LOG)).is_empty() && c.closed
 }

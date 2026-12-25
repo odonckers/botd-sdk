@@ -42,6 +42,14 @@ pub struct Contact {
     pub label: str = "",
 }
 
+/// A closed agent decision included in a snapshot. Free text stays private.
+@derive(std.Json) pub struct Decision {
+    pub id: str,
+    pub state: str,
+    pub answer: str = "",
+    pub option: str = "",
+}
+
 /// A daemon-offered answer, preserving its opaque ID separately from the label.
 @derive(std.Json) pub struct Choice {
     pub id: str,
@@ -61,6 +69,15 @@ pub struct Contact {
 /// One thread on one ordered link. Capture epoch with every displayed action.
 pub struct Client {
     pub thread: str,
+    pub route: str = "",
+    pub bots: Vec<Bot> = [],
+    pub projects: Vec<Project> = [],
+    pub threads: Vec<Thread> = [],
+    pub output: Output = Output {},
+    priv output_call: u64 = 0,
+    priv catalog: bool = false,
+    priv binding: Host = Host {},
+    priv project: str = "",
     pub target: Option<Target> = .None,
     pub tasks: Vec<Task> = [],
     priv management_seq: u64 = 0,
@@ -77,6 +94,7 @@ pub struct Client {
     pub streaming: Vec<Item> = [],
     pub pending: Vec<Pending> = [],
     pub resolved: Vec<Resolved> = [],
+    pub decisions: Vec<Decision> = [],
     priv request_order: Map<str, u64> = Map.new(),
     pub inflight: str = "",
     pub unknown: str = "",
@@ -110,6 +128,7 @@ pub fn Client.lost(mut c: Client) {
     if !c.reader.complete() { c.error = "malformed" }
     c = Client {
         thread: c.thread.clone(), target: c.target.clone(), epoch: c.epoch + 1,
+        project: c.project.clone(), binding: c.binding.clone(), route: c.route.clone(), catalog: c.catalog,
         uncertain_host: c.uncertain_host.clone(),
         error: c.error.clone(), unknown: c.unknown.clone(), result: c.result.clone(),
     }

@@ -26,6 +26,54 @@ def pump(probe, bridge, until):
             return state
 
 
+async def check_inventory(ref, project, executable, route, env, chief):
+    info = await ref.request({"method": "describe_server"})
+    defaults = info["defaults"]
+    thread = command_id()
+    title = 'Session "Hudson" 🌄'
+    with process([executable, "test-route", "--inventory"]) as probe:
+        with process(route, env) as bridge:
+            write(bridge, step(probe, "open"))
+            before = pump(probe, bridge, lambda s: s["live"])
+            assert any(
+                b["id"] == chief["id"] and b["standing_thread"] == chief["standing_thread"] for b in before["bots"]
+            )
+            assert not step(probe, "reopen", epoch=before["epoch"], thread=thread)["wire"]
+            request = step(
+                probe,
+                "create",
+                epoch=before["epoch"],
+                command=command_id(),
+                thread=thread,
+                project=project,
+                title=title,
+                model=defaults["model"]["model"],
+                profile=defaults.get("profile") or info["profiles"][0]["profile"],
+            )
+            assert request["wire"]
+            write(bridge, request)
+            created = pump(
+                probe,
+                bridge,
+                lambda s: s["result"] == "accepted" and any(t["id"] == thread for t in s["threads"]),
+            )
+            (row,) = [t for t in created["threads"] if t["id"] == thread]
+            assert row["title"] == title and row["project"] == project and not row["bot"]
+            actual = await ref.thread(thread).until(lambda t: t.thread is not None, live=True)
+            assert actual.thread["title"] == title and actual.thread["project"] == project
+            assert not step(probe, "reopen", epoch=before["epoch"], thread=thread)["wire"]
+            opened = step(probe, "reopen", epoch=created["epoch"], thread=thread)
+            assert opened["wire"]
+        with process(route, env) as fresh:
+            write(fresh, opened)
+            view = pump(probe, fresh, lambda s: s["live"])
+            assert view["exists"] and view["thread"] == thread and view["log"] == before["log"]
+            write(fresh, step(probe, "output", epoch=view["epoch"], item=command_id()))
+            missing = pump(probe, fresh, lambda s: s["output_state"] != "pending")
+            assert missing["output_state"] == "absent" and missing["output"] is None
+        print("PASS inventory, create, stale selection, pinned reopen and absent output")
+
+
 async def check_stream(ref, project, executable, route, env):
     thread = await create_thread(ref, project, "Streaming")
     with process([executable, thread]) as probe, process(route, env) as bridge:
@@ -68,6 +116,11 @@ async def check_stream(ref, project, executable, route, env):
                     assert streamed and not state["streaming"]
                     assert state["version"] == reference.stream["version"]
                     assert any(i["kind"] == "command" and i["status"] for i in state["items"])
+                    item = next(i["id"] for i in state["items"] if i["kind"] == "command")
+                    expected = await ref.request({"method": "item_output", "thread": thread, "item": item})
+                    write(bridge, step(probe, "output", epoch=state["epoch"], item=item))
+                    read = pump(probe, bridge, lambda s: s["output_state"] != "pending")
+                    assert read["output_state"] == "ready" and read["output"] == expected["result"]
                     print("PASS real streaming, tool progress and settlement agree with Python")
                     return
 
@@ -166,6 +219,7 @@ async def run(server, executable):
                     break
             assert not step(resolver, "lost")["bot"]
             print("PASS operator resolution, real management event, clear on disconnect")
+        await check_inventory(ref, project, executable, route, server.env, chief)
         thread = command_id()
         with process([executable, thread]) as before, process(route, server.env) as raw:
             write(raw, step(before, "open"))
@@ -218,6 +272,7 @@ async def run(server, executable):
             final = pump(probe, bridge, lambda s: s["turns"][-1]["phase"] == "settled" and s["result"] == "accepted")
             reference = await view.until(settled(turn), live=True)
             assert not final["pending"]
+            assert any(r["id"] == choice["id"] and r["option"] == choice["option"] for r in final["resolved"])
             assert final["version"] == reference.stream["version"]
             assert [i["id"] for i in final["items"]] == [i["id"] for i in reference.thread["items"]]
             print("PASS hello, subscribe, send, pending approval, stale refusal, answer, settled")
@@ -225,7 +280,7 @@ async def run(server, executable):
             with process(route, server.env) as fresh:
                 write(fresh, step(probe, "open"))
                 restored = pump(probe, fresh, lambda s: s["live"])
-                for key in ("items", "turns", "pending", "version"):
+                for key in ("items", "turns", "pending", "resolved", "version"):
                     assert restored[key] == final[key], key
                 print("PASS reconnect snapshot agrees with folded state")
         await check_stream(ref, project, executable, route, server.env)

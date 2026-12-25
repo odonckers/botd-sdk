@@ -62,3 +62,21 @@ pub fn answer(call: u64, thread: str, command: str, id: str, option: str, agent:
 pub fn management(call: u64, sub: u64) -> std.bytes.Bytes {
     frame("{\"type\":\"request\",\"id\":$call,\"body\":{\"method\":\"subscribe_management\",\"subscription\":$sub}}")
 }
+
+/// Create a plain session, preserving model options and caller-assigned IDs.
+pub fn create_session(call: u64, thread: str, command: str, spec: botlib.client.Session) -> std.bytes.Bytes {
+    let project = std.json.encode(spec.project)
+    let profile = std.json.encode(spec.profile)
+    let model = std.json.encode(spec.model)
+    let options = std.json.encode(spec.options)
+    let mode = std.json.encode(spec.permission_mode)
+    let title = std.json.encode(spec.title)
+    command_frame(call, thread, command, "{\"type\":\"create\",\"project\":$project,\"profile\":$profile,\"model\":{\"model\":$model,\"options\":$options},\"permission_mode\":$mode,\"title\":$title}")
+}
+
+/// Fetch the result of one item on a specific thread.
+pub fn item_output(call: u64, thread: str, item: str) -> std.bytes.Bytes {
+    let t = std.json.encode(thread)
+    let i = std.json.encode(item)
+    frame("{\"type\":\"request\",\"id\":$call,\"body\":{\"method\":\"item_output\",\"thread\":$t,\"item\":$i}}")
+}

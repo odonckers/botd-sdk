@@ -132,7 +132,7 @@ test "reconciliation requires the same log, live epoch and original command" {
     c.lost()
     assert !c.start().is_empty()
     let _ = receive(mut c, r#"{"type":"hello","protocol":1,"server":"fake","role":"operator","log_id":"replacement","heartbeat_ms":1000}"#)
-    snapshot(mut c)
+    assert c.closed && c.error == "identity_changed" && c.unknown == "submit"
     let wrong = c.epoch
     assert !c.reconciled(wrong, "submit")
     connect(mut c)

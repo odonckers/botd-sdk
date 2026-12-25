@@ -10,6 +10,91 @@ from replay import process, step
 from tests.test_botd import Server, create_thread, local, new_project, settled
 
 
+async def manage(ref, args, project, chief):
+    info = await ref.request({"method": "describe_server"})
+    defaults = info["defaults"]
+    thread = command_id()
+    fields = {
+        "title": "Hudson Highlands",
+        "model": defaults["model"]["model"],
+        "profile": defaults.get("profile") or info["profiles"][0]["profile"],
+    }
+    with process([*args, "local", "--inventory"]) as probe:
+        step(probe, "open")
+        before = poll(probe, lambda s: s["live"])
+        assert any(row["id"] == chief["id"] for row in before["bots"])
+        assert not step(
+            probe,
+            "create",
+            epoch=before["epoch"],
+            command=command_id(),
+            thread=command_id(),
+            project=command_id(),
+            **fields,
+        )["wire"]
+        # A competing client wins before the next socket poll.
+        taken = await create_thread(ref, project, "Already here")
+        assert step(
+            probe,
+            "create",
+            epoch=before["epoch"],
+            command=command_id(),
+            thread=taken,
+            project=project,
+            **fields,
+        )["wire"]
+        refused = poll(probe, lambda s: bool(s["error"]))
+        assert refused["live"] and refused["error"] == "already_exists", refused
+        original = await ref.thread(taken).until(lambda t: t.thread is not None, live=True)
+        assert original.thread["title"] == "Already here"
+        assert step(
+            probe,
+            "create",
+            epoch=refused["epoch"],
+            command=command_id(),
+            thread=thread,
+            project=project,
+            **fields,
+        )["wire"]
+        created = poll(
+            probe,
+            lambda s: (
+                s["result"] == "accepted"
+                and any(t["id"] == thread for t in s["threads"])
+            ),
+        )
+        step(probe, "reopen", epoch=created["epoch"], thread=thread)
+        ready = poll(probe, lambda s: s["live"] and s["exists"])
+        assert ready["thread"] == thread and ready["log"] == before["log"]
+        turn = command_id()
+        assert step(
+            probe,
+            "send",
+            epoch=ready["epoch"],
+            command=command_id(),
+            turn=turn,
+            item=command_id(),
+            text="fix the test",
+        )["wire"]
+        done = poll(
+            probe, lambda s: s["turns"] and s["turns"][-1]["phase"] == "settled"
+        )
+        item = next(i["id"] for i in done["items"] if i["kind"] == "command")
+        expected = await ref.request(
+            {"method": "item_output", "thread": thread, "item": item}
+        )
+        assert step(probe, "output", epoch=done["epoch"], item=item)["wire"]
+        read = poll(probe, lambda s: s["output_state"] != "pending")
+        assert read["output_state"] == "ready" and read["output"] == expected["result"]
+        assert not step(probe, "lost")["output_state"]
+        step(probe, "open")
+        restored = poll(probe, lambda s: s["live"])
+        assert restored["thread"] == thread and restored["items"] == done["items"]
+        print(
+            "PASS direct inventory, unknown project, concurrent create, create, reopen, item output and reconnect"
+        )
+
+
 async def run(server, executable):
     ref = await local(server)
     args = [executable, "--local", server.socket]
@@ -27,6 +112,7 @@ async def run(server, executable):
             print("PASS direct operator hello and standing thread")
 
         project = await new_project(ref, server, "direct")
+        await manage(ref, args, project, chief)
         thread = await create_thread(
             ref, project, "Direct", permission_mode="approval_required"
         )
@@ -100,7 +186,15 @@ async def run(server, executable):
             server.start()
             step(probe, "open")
             restored = poll(probe, lambda s: s["live"])
-            for key in ("log", "thread", "items", "turns", "version", "pending"):
+            for key in (
+                "log",
+                "thread",
+                "items",
+                "turns",
+                "version",
+                "pending",
+                "resolved",
+            ):
                 assert restored[key] == final[key], key
             print("PASS daemon shutdown, restart and identical fresh snapshot")
     finally:

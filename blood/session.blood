@@ -6,9 +6,12 @@ priv fn subscribe(mut c: Client, mut out: std.bytes.Bytes, detach: bool) {
         let stop = botlib.detach(c.call, c.sub)
         out.push_bytes(stop.view_of())
     }
+    c.output = Output {}
+    c.output_call = 0
     c.live = false
     c.pending.clear()
     c.resolved.clear()
+    c.decisions.clear()
     c.request_order.clear()
     for t in mut c.turns { t.outcome = "" }
     c.streaming.clear()
@@ -38,6 +41,10 @@ priv fn reply(mut c: Client, mut out: std.bytes.Bytes, v: std.json.Value, failed
         failure(mut c, code)
         return
     }
+    if id != 0 && id == c.output_call {
+        output_reply(mut c, body, if failed { code.clone() } else { "" })
+        return
+    }
     if id == c.action_call && !c.inflight.is_empty() {
         let result = botlib.text(body, "result")
         if failed {
@@ -64,7 +71,7 @@ priv fn reply(mut c: Client, mut out: std.bytes.Bytes, v: std.json.Value, failed
         }
         c.inflight = ""
         c.epoch += 1
-        if c.error == "request_not_open" || c.error == "decision_not_open" {
+        if !c.catalog && (c.error == "request_not_open" || c.error == "decision_not_open") {
             subscribe(mut c, mut out, true)
         }
     }
@@ -91,8 +98,23 @@ priv fn apply(mut c: Client, f: botlib.Frame, mut out: std.bytes.Bytes) {
             failure(mut c, "malformed")
             return
         }
+        if !c.binding.server.is_empty() && (host.server != c.binding.server || host.log_id != c.binding.log_id || host.role != c.binding.role) {
+            failure(mut c, "identity_changed")
+            return
+        }
+        if c.catalog && (host.role != "operator" || c.route.is_empty() || !uuid(host.log_id)) {
+            failure(mut c, "forbidden")
+            return
+        }
         c.host = host
-        if c.target is .Some(target) {
+        if c.target is .None { c.binding = c.host.clone() }
+        if c.catalog {
+            c.sub = 1
+            c.call = 1
+            c.subscribe_call = 1
+            let wire = botlib.management(1, 1)
+            out.push_bytes(wire.view_of())
+        } else if c.target is .Some(target) {
             let selection = target.clone()
             begin_management(mut c, selection, mut out)
         } else {
@@ -115,12 +137,27 @@ priv fn apply(mut c: Client, f: botlib.Frame, mut out: std.bytes.Bytes) {
         return
     }
     if num(v, "subscription") != c.sub { return }
+    if c.catalog {
+        catalog_frame(mut c, f)
+        return
+    }
     let body = botlib.field(v, "body")
     let seq = num(v, "sequence")
     if kind == .Snapshot {
         if c.live || botlib.text(body, "kind") != "thread" || !restore(mut c, botlib.field(body, "stream")) {
             failure(mut c, "malformed")
             return
+        }
+        if !c.project.is_empty() {
+            let row = botlib.field(botlib.field(body, "stream"), "thread")
+            // Wire omits the default session role. An explicit null is invalid.
+            let role = botlib.field(row, "role")
+            if !c.exists || botlib.text(row, "project") != c.project
+                || (row.get_view("role") is .Some(_) && botlib.text(role, "type") != "session")
+                || !c.contact.bot.is_empty() || !c.contact.task.is_empty() {
+                failure(mut c, "identity_changed")
+                return
+            }
         }
         if c.target is .Some(target) {
             let role = botlib.field(botlib.field(botlib.field(body, "stream"), "thread"), "role")
