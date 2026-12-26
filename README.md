@@ -1,51 +1,18 @@
 # botlib
 
-Build a client for [botd](https://botd.sh/) over [Wire v1](https://botd.sh/specs/wire/). Clients send requests and follow snapshots and events. Only botd schedules work, grants access, commits decisions and stores durable history.
-
-## Build with Blood
-
-The public SDK, shared client and SSH opener are opt-in source previews. Use Blood 0.0.22. No botd checkout is required.
-
-| Task | Start here |
-| --- | --- |
-| Read and write Wire frames | The [Blood SDK](./blood) provides `botlib.Reader`, `botlib.hello()` and thread requests. It implements a subset of Wire v1. |
-| Connect locally | [Open a Unix socket](./blood#local-socket-on-linux-and-macos) and follow one selection across reconnects. |
-| Follow a thread | The [shared client](./blood#shared-thread-client) tracks streaming text, turns and pending decisions. It requests a fresh snapshot after a thread gap or reconnect. |
-| Reach another machine | [Build `botlib-route`](./route) on macOS or Linux. It opens one configured SSH bridge with strict host key checking. |
-
-Use `botlib.client.open(thread)` for a known thread ID. To look up a bot by name over SSH, start with a trusted host alias such as `nas`.
-
-1. Launch `botlib-route` by absolute path with `--host nas`. Connect stdin and stdout to the client. Keep stderr separate.
-2. Call [`botlib.client.resolve("nas", "chief")`](./blood#resolve-a-standing-thread) to find the standing thread for `chief`. Resolution requires an operator connection.
-3. Wait for a live thread before enabling input. The app manages deadlines and reconnects.
-
-If a reply is lost, the shared client blocks writes. Verify the outcome on the original daemon before [reconciling the command](./blood#shared-thread-client).
-
-The remote bridge still runs in Rust. Keep the existing trusted paths for credentials, pairing and TLS.
-
-## Choose another SDK
-
-| Language | Package and guide |
-| --- | --- |
-| TypeScript | [`@botd/client`](./typescript) |
-| Python | [`botd`](./python) |
-| Go | [`github.com/odonckers/botlib/go`](./go) |
-| Swift | [`BotdClient`](#swift) |
-| Rust | `botd-client` in [botd](https://github.com/odonckers/botd) |
-
-The TypeScript, Python, Go and Swift SDKs work from source without a sibling checkout. See the [client guide](https://botd.sh/libraries/) for setup. When migrating Go imports, update them together and run `go mod tidy`. A repository redirect cannot change a Go module path.
+Use botlib to build a client for [botd](https://botd.sh/). [Set up Python](./python/) to [count live threads](./python/README.md#count-live-threads) or start with the offline check below.
 
 ## Try Wire v1 from source
 
-[SOURCE](./protocol/SOURCE) pins the [client frame](./protocol/client-frame.json) and [server frame](./protocol/server-frame.json) schemas. Each frame starts with a four-byte big-endian JSON byte count, followed by at most 16 MiB of UTF-8 JSON. The client sends `hello` first with `protocol` set to `1`. Check support for optional methods separately.
-
-From the repository root, round-trip a synthetic hello through the public Python package with Python 3.11 or newer. This needs no daemon, credentials or other checkout.
+With Git and Python 3.11+ in a POSIX shell, round-trip a synthetic greeting. This prints `Wire v1 hello OK` without starting botd or reading credentials.
 
 ```sh
+git clone https://github.com/odonckers/botlib.git
+cd botlib
 PYTHONPATH=python/src python3 - <<'PYTHON'
 import botd
 
-hello = {"type": "hello", "protocol": botd.PROTOCOL, "client": "example 1"}
+hello = {"type": "hello", "protocol": botd.PROTOCOL, "client": "example"}
 frame = botd.encode_frame(hello)
 assert botd.PROTOCOL == 1
 assert int.from_bytes(frame[:4], "big") == len(frame) - 4
@@ -54,36 +21,51 @@ print("Wire v1 hello OK")
 PYTHON
 ```
 
-For a live connection, use `await connect()` from `@botd/client`, Python's `await botd.connect()`, Go's `botd.Connect(ctx, botd.Options{})` or [Swift's `Client.connect`](#swift). Use `shell()` (`Shell()` in Go) to follow the daemon's inventory.
+[Wire v1](https://botd.sh/specs/wire/) is the open protocol. [SOURCE](./protocol/SOURCE) pins the [client](./protocol/client-frame.json) and [server](./protocol/server-frame.json) schemas used here. A method in the schema may be unavailable on your daemon. See [protocols](https://botd.sh/protocols/) for other interfaces.
+
+## Choose another SDK
+
+Choose a [library](https://botd.sh/libraries/) by the connection your app needs. For an existing app, see [clients](https://botd.sh/clients/).
+
+| Package | First task | Transport |
+| --- | --- | --- |
+| Python `botd` | [Install and count live threads](./python/) | Unix socket or bridge. [Guest proposals](./python/README.md#reviewed-guest-proposals) use a separate TLS API. |
+| TypeScript `@botd/client` | [Build and watch sessions](./typescript/) | Unix socket or bridge |
+| Go `github.com/odonckers/botlib/go/botd` | [Test framing and watch sessions](./go/) | Unix socket or bridge |
+| Swift `BotdClient` | [Connect an Apple app](#swift) | Local socket or paired TLS |
+| Blood `botlib` | [Follow a thread](#build-with-blood) | Local socket or an app-provided byte stream |
+
+The Rust client `botd-client` lives in [botd](https://github.com/odonckers/botd). To run a model conversation directly in Swift, use [Bitloop](./bitloop/). That loop calls a provider and runs app-supplied tools independently of Wire.
+
+## Build with Blood
+
+The [Blood SDK and shared client](./blood/) and [SSH opener](./route/) are source previews. Build them separately. Installing botd does not add them to your app.
+
+- For a known thread, use [`botlib.client.open(thread)` over a local socket](./blood/README.md#local-socket-on-linux-and-macos).
+- For a bot name on another machine, [open a configured bridge](./route/README.md#select-a-route) and [resolve its standing thread](./blood/README.md#resolve-a-standing-thread) as an operator.
+- After a lost reply, [reconcile the original command](./blood/README.md#shared-thread-client) before allowing another write.
 
 ### Choose the daemon commands
 
-Run `botd --help` on the target machine. Both Rust builds can report 0.2.0.
-
-| Rust build | Foreground daemon | Bridge route | Terminal |
-| --- | --- | --- | --- |
-| [Published v0.2.0](https://github.com/odonckers/botd/blob/v0.2.0/docs/install.md) | `botd` | `bot bridge` | `bot` |
-| [Source at the schema pin](https://github.com/odonckers/botd/tree/93398e1c0d42227c0376ebdfb051d7c9227c9602) with `serve` in help | `botd serve` | `botd bridge` | Standalone `botui` (Rust fallback) |
-
-The pairing example below uses the source CLI. Check the available commands even when the version matches. For SSH, configure the bridge command supported by the remote machine. The opener refuses missing or ambiguous routes.
+Check `botd --help` on the machine that runs the command. If it lists `serve`, use `botd serve` in the foreground and `botd bridge` for a bridge. Split installations with the separate `bot` CLI use bare `botd` and `bot bridge`. Supply the matching argument list explicitly. See [commands](https://botd.sh/commands/) and [host configuration](https://botd.sh/configuration/).
 
 ### Client responsibilities
 
-Apps own rendering and input. [Pulse](https://github.com/odonckers/pulse) is the terminal client. Oxi is planned for iOS and desktop. Clients submit answers and wait for botd's events. A stale view may retain its last value. Wait for a live snapshot after a reset.
+Your app renders snapshots and events, collects input and submits requests. Only botd authorizes actions, commits decisions, schedules work and stores history.
 
 ## What every client does
 
-<details>
-<summary>Connection, view and retry rules for TypeScript, Python, Go and Swift</summary>
+For Python, TypeScript, Go and Swift, follow the shell for inventory and a thread view for conversation updates. Blood has its own [connection and recovery API](./blood/README.md#shared-thread-client).
 
-- **Connects by route.** TypeScript, Python and Go read `[hosts]` from botd's `config.toml`. They use a local socket or a configured bridge such as `ssh nas botd bridge`. The Swift client takes an explicit local socket path or paired TLS credentials from the app.
-- **Types every frame**, generated from botd's JSON Schema at the commit in [`protocol/SOURCE`](./protocol/SOURCE).
-- **Keeps live views** of the shell (projects, sessions, bots, tasks, decisions) and of one thread.
-- **Distinguishes requests from commands.** Use `request` (`Request` in Go) for one attempt. The retrying `command` helper (`Command` in Go) reuses a UUIDv7 so botd can deduplicate attempts. On `outcome_unknown`, check the original daemon before retrying with the same ID.
-- **Starts nothing you did not ask for.** One connection, no background process. A bridge route runs the command you wrote. Starting botd when none answers is an option, off by default.
-- **Reads daemon state over Wire.** Host configuration selects a route. No database or harness access is needed.
+| Signal | What to do |
+| --- | --- |
+| `unreachable` | Check the selected socket or trusted bridge and the daemon command. Starting a daemon requires explicit configuration. |
+| `stale` or `syncing` | Mark cached data unavailable for actions. Wait for a live view after reconnect or resync. |
+| `failed` or `forbidden` | Stop the action and check the subscription error and authenticated role. Observers can read but cannot write. |
+| `unknown_method` | Disable that feature on this server. |
+| `outcome_unknown` | Keep the original command ID and payload. Verify the result on the original daemon. Leave the action pending while uncertain. |
 
-</details>
+Use `request` (`Request` in Go) for one attempt. For eligible writes, `command` (`Command` in Go) reuses a UUIDv7 across retries so the daemon can deduplicate attempts. Never replay a pending write on a different daemon.
 
 ## Peer worker requests
 
@@ -98,63 +80,18 @@ Use a single `request` (`Request` in Go) for each of `review_peer_worker` and `c
 
 ## Layout
 
-[Wire schemas](./protocol) supply the generated types. The [test harness](./testing/claude) provides recorded turns for disposable botd instances. The [Swift package](./Package.swift) defines `BotdClient`. Its optional [Bitloop bindings](./bitloop) use the published `botd-loop` crate to call a model provider directly.
+[Wire schemas](./protocol) supply the generated types. The [test harness](./testing/claude) provides recorded turns for disposable botd instances. See the [SDK checks](./.github/workflows/ci.yml) for build, generation and integration commands.
 
 ## Swift
 
-<details>
-<summary>Connect over a local socket or pair an iPhone or Mac over TLS</summary>
-
-For a trusted local daemon on macOS, use `let client = try await Client.connect(socketPath: path)`. Supply an absolute Unix socket path shorter than 104 UTF-8 bytes. The client sends no device token and uses the role returned by the daemon. Local contacts have no paired fingerprint. Reconnects use the same socket path.
-
-`BotdClient` lets an iPhone or Mac app reach botd on another machine, such as a NAS on the same tailnet, over [TCP and TLS](https://github.com/odonckers/botd/blob/main/docs/specs/wire/tcp.md). First set `[server] listen`, such as `["100.64.0.12:7443"]`, and restart it. Then `botd pair` on the server shows a QR code of a `botd-pair://` URI, which the app reads once.
-
-```swift
-import BotdClient
-
-// Pair from the scanned code. The app keeps the credentials, which
-// are Codable, with the token in the Keychain. The package stores nothing.
-let credentials = try await Client.pair(PairingURI(scanned), deviceName: "Owen's iPhone")
-
-// On each launch, connect with them. The client reconnects on its own.
-let client = try await Client.connect(credentials)
-
-// A paired shell may omit management inventory.
-let shell = await client.shell()
-let now = try await shell.until { _, state in state.sync == .live }
-for project in now.projects { print(project.title) }
-
-// Talk to a bot on its standing thread, and stream the reply.
-guard let server = await client.hello?.server,
-      case .available(let rows) = try await client.contactDirectory(address: "chief@" + server),
-      let chief = rows.first else { return }
-let view = try await client.subscribeContact(chief)
-_ = try await view.until { _, state in state.sync == .live }
-let thread = try await client.contactThread(chief)
-let sent = try await client.sendMessage("What is left in the budget this month?", to: thread)
-for await state in view.updates {
-    guard let value = state.value else { continue }
-    print(value.streaming.filter { $0.turn == sent.turn }.map(\.text).joined())
-    if case .settled = value.stream.thread?.turns.first(where: { $0.id == sent.turn })?.state { break }
-}
-```
-
-- **Pairing** checks the server's certificate against the fingerprint in the URI before it sends anything, proves the device knows the code without sending it, and checks that the server knew the code too. Every later connection accepts only the pinned certificate.
-- **Views.** `shell()` and `thread(_:)` return a `LiveView`, readable now with `state` and followed with `updates`, an `AsyncSequence` that skips to the latest state when the reader is slow. A stale view may retain its last value. On disconnect, `managementShell()` clears its inventory.
-- **Requests.** `command(id:retryFor:_:)` can retry eligible commands with the same UUIDv7. It rejects `review_peer_worker` and `confirm_peer_worker`. Send each with a single `request(_:)` and stop if the outcome is uncertain. `describeServer()`, `sendMessage(_:to:)`, `answerDecision(_:in:with:)` and `listDevices()` cover the common ones. Every type of the protocol is in `Wire`, generated from `protocol/`.
-- **Errors.** A `BotdError` carries the protocol's code. `certificateChanged` and `unauthenticated` set `needsPairing` when the certificate changes or the device is revoked. The client stops reconnecting then, and the app asks the person to pair again. `statusUpdates()` follows the connection.
-- **Roles.** A device paired with an observer code reads and subscribes, and every write is refused with `forbidden`. Pair a child's tablet that way.
-
-It needs iOS 15 or macOS 12, and links nothing but Apple's frameworks. On Linux it builds with [swift-crypto](https://github.com/apple/swift-crypto) and has no TCP transport.
-
-</details>
+[Add the root Swift package and connect with BotdClient](./swift/). For directory and settings calls, use the tables below.
 
 ## Authenticated bot directory
 
 <details>
 <summary>List public bots, look up an exact address and verify the send target</summary>
 
-The directory requests depend on [botd #122](https://github.com/odonckers/botd/pull/122). [#124](https://github.com/odonckers/botd/pull/124) adds optional avatar identifiers. The current [Wire v1 schema](./protocol/client-frame.json) includes directory and settings requests. Ordinary SDK use does not require server support for either feature.
+Check directory support on the connected server. Avatar identifiers are optional.
 
 Call the directory on an authenticated client with no address for the public list. Search only those rows. An exact `name@server` lookup may also return a private bot. The server part comes from the authenticated hello. Public listing is opt-in. A private bot stays out of search. Neither an address nor an avatar grants access.
 
@@ -181,7 +118,7 @@ case .available(let rows):
 
 On paired Swift TCP connections the [v1 contact key](./testing/contacts/saved.schema.json) contains only the verified lowercase certificate fingerprint and bot UUID. Keep the exact address separately to refresh the selection. Require a new choice if the key changes. Never persist device credentials in a contact. A socket or bridge list is transient. TypeScript, Python and Go skip TCP. Keep views on a single trusted daemon, close them on loss and discard old rows. A returned thread ID is only valid on that client.
 
-Only authorized results may supply `orbit`, `blink` or `bounce`. Render bundled artwork locally. Unknown and absent IDs fall back to no avatar (empty string in Go). Respect reduced motion. Directory responses contain no local poster paths or image bytes. The SDK never fetches images. Neither PR enforces an internal-only bot policy. Do not infer one.
+Only authorized results may supply `orbit`, `blink` or `bounce`. Render bundled artwork locally. Unknown and absent IDs fall back to no avatar (empty string in Go). Respect reduced motion. Directory responses contain no local poster paths or image bytes. The SDK never fetches images.
 
 ### Existing shell and discovery helpers
 
@@ -189,7 +126,7 @@ The standalone `listContacts`, `sessionContacts` and related shell projections a
 
 ### Testing the directory
 
-Run `python3 testing/contacts/live.py /path/to/botd 124` with PostgreSQL 16 or newer on PATH and the SDK toolchains installed. Use `122` for the directory-only revision or `old` for a server without directory support. The runner creates a temporary home, opens a disposable socket, runs each SDK and closes the daemon. The [shared avatar cases](./testing/contacts/botline-avatar-cases.json) cover future identifiers and fallback without opening any files named by a server.
+Run `python3 testing/contacts/live.py /path/to/botd 124 python typescript go` from the root after package setup with PostgreSQL 16+ on PATH. Append `swift` to include the Swift tests. Use `122` for the directory-only revision or `old` for a server without directory support. The runner creates a temporary home, opens a disposable socket, runs each SDK and closes the daemon. The [shared avatar cases](./testing/contacts/botline-avatar-cases.json) cover future identifiers and fallback without opening any files named by a server.
 
 </details>
 
@@ -198,7 +135,7 @@ Run `python3 testing/contacts/live.py /path/to/botd 124` with PostgreSQL 16 or n
 <details>
 <summary>Read a form and save a description or avatar as an operator</summary>
 
-Use the managed bot UUID on an authenticated operator connection. The [server field matrix](https://github.com/odonckers/botd/blob/b664d0f0b01cfd4b30acb4fc3c8cd35df73c803c/docs/specs/wire/bot-editor.md) describes all 21 keys. This helper exposes only the description ([#127](https://github.com/odonckers/botd/pull/127)) and the optional built-in animation control ([#128](https://github.com/odonckers/botd/pull/128)). The ID stays read-only. Keep local posters and all other fields unavailable. Directory access grants no editing authority.
+Use the managed bot UUID on an authenticated operator connection. The [server field matrix](https://botd.sh/specs/wire/bot-editor/) describes the available keys. This helper exposes only the description and the optional built-in animation control. The ID stays read-only. Keep local posters and all other fields unavailable. Directory access grants no editing authority.
 
 | Client | Read | Persist one edit |
 | --- | --- | --- |
@@ -209,7 +146,7 @@ Use the managed bot UUID on an authenticated operator connection. The [server fi
 
 An absent description inherits the default. Empty text explicitly sets an empty description. Clear with `clear_description` or Swift `.clearDescription`. Only enable animation when the form includes the avatar control. Offer its filtered choices, preserve unfamiliar saved IDs, and use `set_avatar` with one choice or `clear_avatar` without a value (Swift `.setAvatar(.orbit)` or `.clearAvatar`).
 
-[Server #132](https://github.com/odonckers/botd/pull/132) can commit both fields under one revision. Enable this only when the form offers an avatar control and explicitly sets `atomic_description_avatar` to true. Otherwise keep a combined draft without submitting it. Each edit can set or clear its field.
+To save both fields under one revision, check the form first. Enable this only when the form offers an avatar control and explicitly sets `atomic_description_avatar` to true. Otherwise keep a combined draft without submitting it. Each edit can set or clear its field.
 
 | Client | Capability | Single request for both fields |
 | --- | --- | --- |
@@ -222,7 +159,7 @@ Keep only the latest form in memory on its original connection. Its opaque revis
 
 An older daemon returns `unknown_method`. Keep the form disabled on that server. Handle `forbidden` as a refusal. Refresh after `config_conflict`, `invalid_config` or `unavailable`. No fallback to configure or automatic retry occurs.
 
-Run `python3 testing/contacts/live.py --settings /path/to/botd 132` against a matching build using the directory test prerequisites. Use `128` for individual edits, `127` for description only and `old` for a server that returns `unknown_method` for `read_bot_settings`. All writes target a fresh disposable home.
+Run `python3 testing/contacts/live.py /path/to/botd 132 python typescript go --settings` against a matching build using the directory test prerequisites. Use `128` for individual edits, `127` for description only and `old` for a server that returns `unknown_method` for `read_bot_settings`. All writes target a fresh disposable home.
 
 </details>
 

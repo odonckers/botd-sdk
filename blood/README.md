@@ -1,8 +1,12 @@
 # Blood Wire client
 
-Blood 0.0.22, package `botlib`, repository subdirectory `blood`. The local socket API needs `std.os.Libc`. Declare `ffi: Ffi {}` in the executable and grant FFI on the dependency path. Pin a reviewed commit with `Dep { name: "botlib", allow_ffi: true, source: .Git { url: "https://github.com/odonckers/botlib.git", rev: "<commit>", path: "blood" } }`. Run `blood pkg lock` and commit the consumer lockfile. Namespaces are fully qualified.
+Run `blood test --engine vm` at the repository root with Blood 0.0.22. The tests exercise the source preview with synthetic frames. Expect zero failures without a daemon. For a running client, choose a [local socket](#local-socket-on-linux-and-macos) or [supply a bridge stream](#shared-thread-client).
 
-The public SDK frames [Wire v1](../protocol/) on a byte stream. `botlib.Reader.new().read(chunk)` decodes envelopes. Call `frame.server_kind()` for the generated server tag and required envelope checks. Keep a reader per connection, check `failed` after reads and `complete()` at EOF. `botlib.hello()`, `attach`, `credit`, `detach`, `heartbeat`, `send_message`, `cancel` and `answer` produce big-endian length-prefixed UTF-8 JSON. This subset does not implement pairing or authenticate hosts.
+## Add the package
+
+Use the `botlib` package in `blood/`. The local socket API needs `std.os.Libc`. Declare `ffi: Ffi {}` in the executable and grant FFI on the dependency path. Pin a reviewed commit with `Dep { name: "botlib", allow_ffi: true, source: .Git { url: "https://github.com/odonckers/botlib.git", rev: "<commit>", path: "blood" } }`. Run `blood pkg lock` and commit the consumer lockfile. Namespaces are fully qualified.
+
+The public SDK frames [Wire v1](https://botd.sh/specs/wire/) ([schemas](../protocol/)) on a byte stream. `botlib.Reader.new().read(chunk)` decodes envelopes. Call `frame.server_kind()` for the generated server tag and required envelope checks. Keep a reader per connection, check `failed` after reads and `complete()` at EOF. `botlib.hello()`, `attach`, `credit`, `detach`, `heartbeat`, `send_message`, `cancel` and `answer` produce big-endian length-prefixed UTF-8 JSON. This subset does not implement pairing or authenticate hosts.
 
 ## Local socket on Linux and macOS
 
